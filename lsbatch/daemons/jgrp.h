@@ -103,10 +103,7 @@ extern struct jgTreeNode *groupRoot;
 
 extern void               treeInit();
 extern struct jgTreeNode *treeLexNext(struct jgTreeNode *);
-extern struct jgTreeNode *treeLinkSibling(struct jgTreeNode *, struct jgTreeNode
- *);
-extern struct jgTreeNode *treeInsertChild(struct jgTreeNode *, struct jgTreeNode
-*);
+extern struct jgTreeNode *treeInsertChild(struct jgTreeNode *, struct jgTreeNode *);
 extern void               treeInsertLeft(struct jgTreeNode *, struct jgTreeNode
 *);
 extern void               treeInsertRight(struct jgTreeNode *, struct jgTreeNode

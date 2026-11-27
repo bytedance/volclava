@@ -699,7 +699,7 @@ handleNewJob(struct jData *jpbw, int job, int eventTime)
     if (job == JOB_NEW && eventTime == LOG_IT) {
         log_newjob(jpbw);
         /*If job is submitted to fairshare tree, we need udpate user for default shareAcct*/
-        updAliveUserInFSTree(jpbw->qPtr, jpbw->userName);  
+        updAliveUserInFSTree(jpbw->qPtr, jpbw->userName);
     }
 
     if (job == JOB_REPLAY) {
@@ -5061,7 +5061,6 @@ inPendJobList (struct jData *job, int listno, time_t requeueTime)
     for (jp = jDataList[listno]->forw;
          jp != jDataList[listno]; jp = jp->forw)
     {
-
         if (job->qPtr->priority < jp->qPtr->priority) {
             break;
         } else if (job->qPtr->priority == jp->qPtr->priority) {
