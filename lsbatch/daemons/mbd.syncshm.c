@@ -820,50 +820,63 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
     return LSBE_NO_JOB;
 }
 
-/*
- * Write the serialized SHM XDR payload for one selected metadata entry.
- * @param[in] chfd: Client channel descriptor.
- * @param[in] jobMeta: Selected SHM metadata entry.
- * @param[in] remain: Number of records still to send for this query.
- * @return: 0 on success, -1 on write failure.
- */
-int
-chanWriteQmbdShmJobXdr(int chfd, struct jobMetaData *jobMeta, int remain)
+/* Reader registration keeps both spans valid until the qmbd exits. */
+struct shmJobSpans {
+    char *first, *second;
+    int firstLen, secondLen;
+};
+
+static int
+getShmJobSpans(const struct jobMetaData *meta, struct shmJobSpans *spans)
 {
+    struct bufferQueue *ring = shm ? shm->xdrBuffer : NULL;
+    if (!ring || !meta || meta->xdrLen < (int)LSF_HEADER_LEN ||
+        meta->xdrLen > ring->capacity || meta->xdrOffset < 0 ||
+        meta->xdrOffset >= ring->capacity)
+        return -1;
+    spans->first = ring->buff + meta->xdrOffset;
+    spans->firstLen = MIN(meta->xdrLen, ring->capacity - meta->xdrOffset);
+    spans->second = ring->buff;
+    spans->secondLen = meta->xdrLen - spans->firstLen;
+    return 0;
+}
+
+int
+chanWriteQmbdShmJobXdr(int chfd, struct jobMetaData *meta, int remain)
+{
+    struct shmJobSpans spans;
     struct LSFHeader hdr;
+    char header[LSF_HEADER_LEN];
+    int first, second;
     XDR xdrs;
-    char *packet;
-    int first, result = -1;
+    bool_t ok;
 
-    if (!shm || !shm->xdrBuffer || !jobMeta ||
-        jobMeta->xdrLen < LSF_HEADER_LEN ||
-        jobMeta->xdrLen > shm->xdrBuffer->capacity ||
-        jobMeta->xdrOffset < 0 ||
-        jobMeta->xdrOffset >= shm->xdrBuffer->capacity)
+    if (getShmJobSpans(meta, &spans) < 0)
         return -1;
-
-    /* Keep the shared cache immutable for other queries and readers. */
-    packet = malloc(jobMeta->xdrLen);
-    if (!packet)
-        return -1;
-    first = MIN(jobMeta->xdrLen,
-                shm->xdrBuffer->capacity - jobMeta->xdrOffset);
-    memcpy(packet, shm->xdrBuffer->buff + jobMeta->xdrOffset, first);
-    memcpy(packet + first, shm->xdrBuffer->buff, jobMeta->xdrLen - first);
-    xdrmem_create(&xdrs, packet, LSF_HEADER_LEN, XDR_DECODE);
-    result = xdr_LSFHeader(&xdrs, &hdr);
+    /* Patch only the header; the body may straddle the ring boundary. */
+    first = MIN(spans.firstLen, (int)sizeof(header));
+    second = sizeof(header) - first;
+    memcpy(header, spans.first, first);
+    memcpy(header + first, spans.second, second);
+    xdrmem_create(&xdrs, header, sizeof(header), XDR_DECODE);
+    ok = xdr_LSFHeader(&xdrs, &hdr);
     xdr_destroy(&xdrs);
-    if (result) {
-        hdr.reserved = MIN(remain, USHRT_MAX);
-        xdrmem_create(&xdrs, packet, LSF_HEADER_LEN, XDR_ENCODE);
-        result = xdr_LSFHeader(&xdrs, &hdr);
-        xdr_destroy(&xdrs);
-    }
-    if (result)
-        result = chanWriteNonBlock_(chfd, packet, jobMeta->xdrLen,
-                                    DEF_WRITE_TIMEOUT) == jobMeta->xdrLen;
-    free(packet);
-    return result ? 0 : -1;
+    if (!ok || hdr.length != meta->xdrLen - sizeof(header))
+        return -1;
+    hdr.reserved = MIN(remain, USHRT_MAX);
+    if (!xdr_packLSFHeader(header, &hdr) ||
+        chanWriteNonBlock_(chfd, header, sizeof(header), DEF_WRITE_TIMEOUT) != sizeof(header))
+        return -1;
+
+    spans.firstLen -= first;
+    spans.secondLen -= second;
+    if (spans.firstLen && chanWriteNonBlock_(chfd, spans.first + first, spans.firstLen,
+                                              DEF_WRITE_TIMEOUT) != spans.firstLen)
+        return -1;
+    if (spans.secondLen && chanWriteNonBlock_(chfd, spans.second + second, spans.secondLen,
+                                               DEF_WRITE_TIMEOUT) != spans.secondLen)
+        return -1;
+    return 0;
 }
 
 /*
@@ -994,26 +1007,28 @@ getBufferUsedBytes(struct bufferQueue *queue)
     return (queue->tail - queue->head + queue->capacity) % queue->capacity;
 }
 
-/* Copy the ring entry before decoding, including entries crossing its end. */
+/* xdrmem requires a contiguous input stream for the compact projection. */
 int
 chanWriteQmbdShmJobOutput(int chfd, struct jobMetaData *meta, int remain,
-                         const struct output_schema *fields)
+                          const struct output_schema *schema)
 {
-    char *packet, *output = NULL;
-    int first, length, result = -1;
-    if (!shm || !shm->xdrBuffer || !meta || meta->xdrLen < LSF_HEADER_LEN ||
-        meta->xdrLen > shm->xdrBuffer->capacity || meta->xdrOffset < 0 ||
-        meta->xdrOffset >= shm->xdrBuffer->capacity)
+    struct shmJobSpans spans;
+    char *joined = NULL, *output = NULL;
+    int length, result = -1;
+
+    if (getShmJobSpans(meta, &spans) < 0)
         return -1;
-    packet = malloc(meta->xdrLen);
-    if (!packet) return -1;
-    first = MIN(meta->xdrLen, shm->xdrBuffer->capacity - meta->xdrOffset);
-    memcpy(packet, shm->xdrBuffer->buff + meta->xdrOffset, first);
-    memcpy(packet + first, shm->xdrBuffer->buff, meta->xdrLen - first);
-    length = transcodeJobOutput(packet, meta->xdrLen, remain, &output, fields);
-    free(packet);
-    if (length > 0 && chanWriteNonBlock_(chfd, output, length,
-                                        DEF_WRITE_TIMEOUT) == length)
+    if (spans.secondLen) {
+        joined = malloc(meta->xdrLen);
+        if (!joined)
+            return -1;
+        memcpy(joined, spans.first, spans.firstLen);
+        memcpy(joined + spans.firstLen, spans.second, spans.secondLen);
+    }
+    length = transcodeJobOutput(joined ? joined : spans.first, meta->xdrLen,
+                                remain, &output, schema);
+    free(joined);
+    if (length > 0 && chanWriteNonBlock_(chfd, output, length, DEF_WRITE_TIMEOUT) == length)
         result = 0;
     free(output);
     return result;
