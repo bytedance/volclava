@@ -25,91 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-const struct fmt_field_def output_job_fields[OUTPUT_JOB_FIELDS_COUNT] = {
-    {"JOBID", "ID", "JOBID", 7, 0, NULL, 0},
-    {"JOBINDEX", NULL, "JOBINDEX", 8, 0, NULL, 0},
-    {"USER", NULL, "USER", 7, 0, NULL, JOB_OUTPUT_USER},
-    {"STAT", NULL, "STAT", 5, 0, NULL, JOB_OUTPUT_STAT | JOB_OUTPUT_REASONS},
-    {"QUEUE", NULL, "QUEUE", 10, 0, NULL, JOB_OUTPUT_QUEUE},
-    {"FROM_HOST", NULL, "FROM_HOST", 11, 0, NULL, JOB_OUTPUT_FROM_HOST},
-    {"EXEC_HOST", NULL, "EXEC_HOST", 11, 0, NULL, JOB_OUTPUT_EXEC_HOST | JOB_OUTPUT_STAT},
-    {"JOB_NAME", "NAME", "JOB_NAME", 10, FMT_FIELD_KEEP_TAIL, NULL, JOB_OUTPUT_JOB_NAME},
-    {"SUBMIT_TIME", NULL, "SUBMIT_TIME", 15, 0, NULL, JOB_OUTPUT_SUBMIT_TIME},
-    {"PROJ_NAME", NULL, "PROJ_NAME", 11, 0, NULL, JOB_OUTPUT_PROJ_NAME},
-    {"CPU_USED", NULL, "CPU_USED", 10, 0, NULL, JOB_OUTPUT_CPU_USED},
-    {"MEM", NULL, "MEM", 15, 0, NULL, JOB_OUTPUT_MEM},
-    {"SWAP", NULL, "SWAP", 15, 0, NULL, JOB_OUTPUT_SWAP},
-    {"MAX_MEM", NULL, "MAX_MEM", 15, 0, NULL, JOB_OUTPUT_MAX_MEM},
-    {"AVG_MEM", NULL, "AVG_MEM", 15, 0, NULL, JOB_OUTPUT_AVG_MEM},
-    {"PIDS", NULL, "PIDS", 20, 0, NULL, JOB_OUTPUT_PIDS},
-    {"START_TIME", NULL, "START_TIME", 15, 0, NULL, JOB_OUTPUT_START_TIME},
-    {"FINISH_TIME", NULL, "FINISH_TIME", 16, 0, NULL, JOB_OUTPUT_FINISH_TIME},
-    {"EXIT_CODE", NULL, "EXIT_CODE", 10, 0, NULL, JOB_OUTPUT_EXIT_CODE | JOB_OUTPUT_STAT}};
-
-const struct fmt_field_def output_host_fields[OUTPUT_HOST_FIELDS_COUNT] = {
-    {"HOST_NAME", "HNAME", "HOST_NAME", 20, 0, NULL, HOST_OUTPUT_HOST_NAME},
-    {"STATUS", "STAT", "STATUS", 15, 0, NULL, HOST_OUTPUT_STATUS},
-    {"JL_U", "JLU", "JL/U", 8, 0, NULL, HOST_OUTPUT_JL_U},
-    {"MAX", NULL, "MAX", 8, 0, NULL, HOST_OUTPUT_MAX},
-    {"NJOBS", NULL, "NJOBS", 8, 0, NULL, HOST_OUTPUT_NJOBS},
-    {"RUN", NULL, "RUN", 8, 0, NULL, HOST_OUTPUT_RUN},
-    {"SSUSP", NULL, "SSUSP", 8, 0, NULL, HOST_OUTPUT_SSUSP},
-    {"USUSP", NULL, "USUSP", 8, 0, NULL, HOST_OUTPUT_USUSP},
-    {"RSV", NULL, "RSV", 8, 0, NULL, HOST_OUTPUT_RSV},
-    {"DISPATCH_WINDOW", "DISPWIN", "DISPATCH_WINDOW", 50, 0, NULL, HOST_OUTPUT_DISPATCH_WINDOW},
-    {"AVAILABLE_MEM", NULL, "AVAILABLE_MEM", 15, 0, NULL, HOST_OUTPUT_AVAILABLE_MEM},
-    {"RESERVED_MEM", NULL, "RESERVED_MEM", 15, 0, NULL, HOST_OUTPUT_RESERVED_MEM},
-    {"TOTAL_MEM", NULL, "TOTAL_MEM", 15, 0, NULL, HOST_OUTPUT_TOTAL_MEM}};
-
-const struct fmt_field_def output_queue_fields[OUTPUT_QUEUE_FIELDS_COUNT] = {
-    {"QUEUE_NAME", "QNAME", "QUEUE_NAME", 15, 0, NULL, QUEUE_OUTPUT_QUEUE_NAME},
-    {"DESCRIPTION", "DESC", "DESCRIPTION", 50, 0, NULL, QUEUE_OUTPUT_DESCRIPTION},
-    {"PRIORITY", "PRIO", "PRIORITY", 10, 0, NULL, QUEUE_OUTPUT_PRIORITY},
-    {"STATUS", "STAT", "STATUS", 12, 0, NULL, QUEUE_OUTPUT_STATUS},
-    {"MAX", NULL, "MAX", 10, 0, NULL, QUEUE_OUTPUT_MAX},
-    {"JL_U", "JLU", "JL/U", 10, 0, NULL, QUEUE_OUTPUT_JL_U},
-    {"JL_P", "JLP", "JL/P", 10, 0, NULL, QUEUE_OUTPUT_JL_P},
-    {"JL_H", "JLH", "JL/H", 10, 0, NULL, QUEUE_OUTPUT_JL_H},
-    {"NJOBS", NULL, "NJOBS", 10, 0, NULL, QUEUE_OUTPUT_NJOBS},
-    {"PEND", NULL, "PEND", 10, 0, NULL, QUEUE_OUTPUT_PEND},
-    {"RUN", NULL, "RUN", 10, 0, NULL, QUEUE_OUTPUT_RUN},
-    {"SUSP", NULL, "SUSP", 10, 0, NULL, QUEUE_OUTPUT_SUSP},
-    {"RSV", NULL, "RSV", 10, 0, NULL, QUEUE_OUTPUT_RSV},
-    {"USUSP", NULL, "USUSP", 10, 0, NULL, QUEUE_OUTPUT_USUSP},
-    {"SSUSP", NULL, "SSUSP", 10, 0, NULL, QUEUE_OUTPUT_SSUSP},
-    {"NICE", NULL, "NICE", 6, 0, NULL, QUEUE_OUTPUT_NICE},
-    {"HOSTS", NULL, "HOSTS", 50, 0, NULL, QUEUE_OUTPUT_HOSTS},
-    {"RES_REQ", NULL, "RES_REQ", 20, 0, NULL, QUEUE_OUTPUT_RES_REQ},
-    {"MAX_CORELIMIT", "CORELIMIT", "MAX_CORELIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_CORELIMIT},
-    {"MAX_CPULIMIT", "CPULIMIT", "MAX_CPULIMIT", 30, 0, NULL, QUEUE_OUTPUT_MAX_CPULIMIT},
-    {"DEFAULT_CPULIMIT", "DEF_CPULIMIT", "DEFAULT_CPULIMIT", 30, 0, NULL, QUEUE_OUTPUT_DEFAULT_CPULIMIT},
-    {"MAX_DATALIMIT", "DATALIMIT", "MAX_DATALIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_DATALIMIT},
-    {"DEFAULT_DATALIMIT", "DEF_DATALIMIT", "DEFAULT_DATALIMIT", 8, 0, NULL, QUEUE_OUTPUT_DEFAULT_DATALIMIT},
-    {"MAX_FILELIMIT", "FILELIMIT", "MAX_FILELIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_FILELIMIT},
-    {"MAX_MEMLIMIT", "MEMLIMIT", "MAX_MEMLIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_MEMLIMIT},
-    {"DEFAULT_MEMLIMIT", "DEF_MEMLIMIT", "DEFAULT_MEMLIMIT", 8, 0, NULL, QUEUE_OUTPUT_DEFAULT_MEMLIMIT},
-    {"MAX_PROCESSLIMIT", "PROCESSLIMIT", "MAX_PROCESSLIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_PROCESSLIMIT},
-    {"DEFAULT_PROCESSLIMIT", "DEF_PROCESSLIMIT", "DEFAULT_PROCESSLIMIT", 8, 0, NULL, QUEUE_OUTPUT_DEFAULT_PROCESSLIMIT},
-    {"MAX_STACKLIMIT", "STACKLIMIT", "MAX_STACKLIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_STACKLIMIT},
-    {"MAX_SWAPLIMIT", "SWAPLIMIT", "MAX_SWAPLIMIT", 8, 0, NULL, QUEUE_OUTPUT_MAX_SWAPLIMIT},
-    {"MAX_TASKLIMIT", "TASKLIMIT", "MAX_TASKLIMIT", 6, 0, NULL, QUEUE_OUTPUT_MAX_TASKLIMIT},
-    {"MIN_TASKLIMIT", NULL, "MIN_TASKLIMIT", 6, 0, NULL, QUEUE_OUTPUT_MIN_TASKLIMIT},
-    {"DEFAULT_TASKLIMIT", "DEF_TASKLIMIT", "DEFAULT_TASKLIMIT", 6, 0, NULL, QUEUE_OUTPUT_DEFAULT_TASKLIMIT}};
-
-const struct fmt_field_def output_lim_fields[OUTPUT_LIM_FIELDS_COUNT] = {
-    {"HOST_NAME", "HNAME", "HOST_NAME", 20, 0, NULL, LIM_OUTPUT_HOST_NAME},
-    {"TYPE", NULL, "type", 10, 0, NULL, LIM_OUTPUT_TYPE},
-    {"MODEL", NULL, "model", 10, 0, NULL, LIM_OUTPUT_MODEL},
-    {"CPUF", NULL, "cpuf", 10, 0, NULL, LIM_OUTPUT_CPU_FACTOR},
-    {"NCPUS", NULL, "ncpus", 8, 0, NULL, LIM_OUTPUT_MAX_CPUS},
-    {"MAXMEM", NULL, "maxmem", 10, 0, NULL, LIM_OUTPUT_MAX_MEM},
-    {"MAXSWP", NULL, "maxswp", 10, 0, NULL, LIM_OUTPUT_MAX_SWAP},
-    {"SERVER", NULL, "server", 10, 0, NULL, LIM_OUTPUT_SERVER},
-    {"RESOURCES", "RES", "RESOURCES", 20, 0, NULL, LIM_OUTPUT_RESOURCES},
-    {"MAXTMP", NULL, "maxtmp", 10, 0, NULL, LIM_OUTPUT_MAX_TMP},
-    {"NPROCS", NULL, "nprocs", 8, 0, NULL, LIM_OUTPUT_N_PROCS},
-    {"RUN_WINDOWS", "RUNWIN", "RUN_WINDOWS", 20, 0, NULL, LIM_OUTPUT_WINDOWS}};
-
 static int
 fmt_set_error(char *errbuf, size_t errbuf_len, const char *msg,
               const char *arg)
@@ -311,6 +226,11 @@ fmt_output_parse(const char *format, const struct fmt_field_def *fields,
     if (!request->columns)
         return fmt_set_error(errbuf, errbuf_len, "Out of memory.", NULL);
 
+    request->selected = calloc(num_fields, sizeof(*request->selected));
+    if (!request->selected) {
+        fmt_output_free(request);
+        return fmt_set_error(errbuf, errbuf_len, "Out of memory.", NULL);
+    }
     p = format;
     while (*p) {
         const char *token_start;
@@ -430,6 +350,9 @@ fmt_output_parse(const char *format, const struct fmt_field_def *fields,
         }
 
         request->columns[request->num_columns].field = field;
+        request->columns[request->num_columns].ui_index = field - fields;
+        request->selected[field - fields] = 1;
+        fmt_add_dependencies(&request->schema, field);
         request->columns[request->num_columns].width = width;
         request->columns[request->num_columns].right_align = right_align;
         request->columns[request->num_columns].has_width = has_width;
@@ -452,94 +375,9 @@ fmt_output_free(struct fmt_request *request)
     if (!request)
         return;
 
+    free(request->selected);
     free(request->columns);
     memset(request, 0, sizeof(*request));
-}
-
-int
-fmt_output_fields_string(const struct fmt_request *request,
-                         char *buf, size_t buflen)
-{
-    size_t needed = 1;
-    size_t used = 0;
-    int i;
-
-    if (buf && buflen > 0)
-        buf[0] = '\0';
-
-    if (!request || request->num_columns < 0 ||
-        (request->num_columns && !request->columns))
-        return -1;
-
-    for (i = 0; i < request->num_columns; i++) {
-        const char *name;
-        size_t len;
-        if (!request->columns[i].field || !request->columns[i].field->name)
-            return -1;
-        name = request->columns[i].field->name;
-        len = strlen(name);
-
-        if (len > INT_MAX - needed - 1)
-            return -1;
-        needed += len;
-        if (i > 0)
-            needed++;
-
-        if (buf && buflen > 0) {
-            if (i > 0 && used + 1 < buflen)
-                buf[used++] = ' ';
-            if (used < buflen) {
-                size_t copy_len = len;
-
-                if (copy_len > buflen - used - 1)
-                    copy_len = buflen - used - 1;
-                memcpy(buf + used, name, copy_len);
-                used += copy_len;
-                buf[used] = '\0';
-            }
-        }
-    }
-
-    return (int)needed;
-}
-
-char *
-fmt_output_fields_dup(const struct fmt_request *request)
-{
-    char *fields;
-    int needed;
-
-    needed = fmt_output_fields_string(request, NULL, 0);
-    if (needed <= 0)
-        return NULL;
-
-    fields = malloc((size_t)needed);
-    if (!fields)
-        return NULL;
-    if (fmt_output_fields_string(request, fields, (size_t)needed) != needed) {
-        free(fields);
-        return NULL;
-    }
-
-    return fields;
-}
-
-int
-fmt_output_field_requested(const struct fmt_request *request,
-                           const char *field_name)
-{
-    int i;
-
-    if (!request || !request->columns || !field_name)
-        return 0;
-
-    for (i = 0; i < request->num_columns; i++) {
-        if (request->columns[i].field && request->columns[i].field->name &&
-            strcmp(request->columns[i].field->name, field_name) == 0)
-            return 1;
-    }
-
-    return 0;
 }
 
 void
@@ -591,34 +429,6 @@ fmt_output_print_eol(FILE *out)
 }
 
 int
-fmt_fields_requested(const char *fields, const char *name)
-{
-    const char *p;
-    size_t nameLen;
-
-    if (!fields || fields[0] == '\0' || !name)
-        return 0;
-
-    nameLen = strlen(name);
-    p = fields;
-    while (*p) {
-        const char *start;
-        size_t len;
-
-        while (*p && isspace((unsigned char)*p))
-            p++;
-        start = p;
-        while (*p && !isspace((unsigned char)*p))
-            p++;
-        len = (size_t)(p - start);
-        if (len == nameLen && strncasecmp(start, name, nameLen) == 0)
-            return 1;
-    }
-
-    return 0;
-}
-
-int
 fmt_json_value(cJSON *record, const struct fmt_request *request,
                int index, const char *value)
 {
@@ -667,16 +477,4 @@ fmt_json_print(FILE *out, const char *command, const char *count_key,
     free(text);
     cJSON_Delete(root);
     return rc;
-}
-
-uint64_t
-fmt_fields_mask(const char *fields, const struct fmt_field_def *defs, int count)
-{
-    uint64_t mask = 0;
-    int i;
-    for (i = 0; i < count; i++)
-        if (fmt_fields_requested(fields, defs[i].name) ||
-            (defs[i].alias && fmt_fields_requested(fields, defs[i].alias)))
-            mask |= defs[i].wire_mask;
-    return mask;
 }

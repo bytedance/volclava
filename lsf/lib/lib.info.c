@@ -17,6 +17,7 @@
  */
 
 #include <unistd.h>
+#include "../intlib/outfields.h"
 
 #include "lib.h"
 #include "lib.xdr.h"
@@ -562,6 +563,17 @@ struct hostInfo *
 ls_gethostinfo_fields(char *resReq, int *numhosts, char **hostlist,
                       int listsize, int options, const char *outputFields)
 {
+    struct output_schema schema;
+
+    fmt_named_schema(outputFields, output_lim_fields, OUTPUT_LIM_FIELDS_COUNT, &schema);
+    return ls_gethostinfo_indexed(resReq, numhosts, hostlist, listsize, options,
+        outputFields && *outputFields ? &schema : NULL);
+}
+
+struct hostInfo *
+ls_gethostinfo_indexed(char *resReq, int *numhosts, char **hostlist,
+                      int listsize, int options, const struct output_schema *schema)
+{
     static char fname[] = "ls_gethostinfo";
     struct decisionReq hostInfoReq;
     static struct hostInfoReply hostInfoReply;
@@ -640,11 +652,12 @@ ls_gethostinfo_fields(char *resReq, int *numhosts, char **hostlist,
 
     hostInfoReply.shortLsInfo = &lsInfo;
     hostInfoReq.numHosts=0;
-    hostInfoReq.outputFields = (char *)(outputFields ? outputFields : "");
+    if (schema)
+        hostInfoReq.schema = *schema;
     {
         struct LSFHeader replyHeader;
-        int custom = outputFields && outputFields[0];
-        int capability = LIM_OUTPUT_CAPABILITY;
+        int custom = schema != NULL;
+        int capability = LIM_OUTPUT_PROBE;
 
         if (prevFreeXdr != NULL) {
             xdr_lsffree(prevFreeXdr, (char *)&hostInfoReply, &prevHeader);

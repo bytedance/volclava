@@ -22,7 +22,8 @@
 #include "lib.hdr.h"
 
 extern bool_t xdr_time_t (XDR *, time_t *);
-extern bool_t xdr_outputMask(XDR *, uint64_t *);
+#include "../intlib/outwire.h"
+extern bool_t xdr_outputSchema(XDR *, struct output_schema *, int);
 extern bool_t xdr_lsfRusage(XDR *, struct lsfRusage *);
 extern bool_t xdr_lvector(XDR *, float *, int);
 extern bool_t xdr_array_string(XDR *, char **, int, int);

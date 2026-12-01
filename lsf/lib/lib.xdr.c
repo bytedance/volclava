@@ -210,20 +210,20 @@ xdr_time_t(XDR *xdrs, time_t *t)
 
 }
 
-/* Compact output masks carry the low XDR word first. */
 bool_t
-xdr_outputMask(XDR *xdrs, uint64_t *mask)
+xdr_outputSchema(XDR *xdrs, struct output_schema *schema, int limit)
 {
-    unsigned int low = 0, high = 0;
-
-    if (xdrs->x_op == XDR_ENCODE) {
-        low = (unsigned int)(*mask & UINT32_MAX);
-        high = (unsigned int)(*mask >> 32);
-    }
-    if (!xdr_u_int(xdrs, &low) || !xdr_u_int(xdrs, &high))
+    int i, previous = -1;
+    if (!xdr_int(xdrs, &schema->count) ||
+        schema->count < 0 || schema->count > limit ||
+        (size_t)schema->count > sizeof(schema->index) / sizeof(schema->index[0]))
         return FALSE;
-    if (xdrs->x_op == XDR_DECODE)
-        *mask = ((uint64_t)high << 32) | low;
+    for (i = 0; i < schema->count; i++) {
+        int *index = &schema->index[i];
+        if (!xdr_int(xdrs, index) || *index <= previous || *index >= limit)
+            return FALSE;
+        previous = *index;
+    }
     return TRUE;
 }
 

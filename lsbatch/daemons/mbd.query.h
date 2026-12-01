@@ -158,7 +158,8 @@ extern int            selectQmbdSocketSyncJgrps(struct jobInfoReq *,
                                                 struct nodeList **, int *);
 /*------------------- socket job synchronization end -----------------------*/
 
-extern int chanWriteQmbdShmJobOutput(int, struct jobMetaData *, int, const char *);
-extern int transcodeJobOutput(char *, int, int, char **, const char *);
+extern int packJobInfo(struct jData *, int, char **, int, int, int);
+extern int chanWriteQmbdShmJobOutput(int, struct jobMetaData *, int, const struct output_schema *);
+extern int transcodeJobOutput(char *, int, int, char **, const struct output_schema *);
 
 #endif

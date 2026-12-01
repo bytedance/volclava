@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "cJSON.h"
+#include "outwire.h"
 
 /*
  * Field definition flags.
@@ -39,11 +40,20 @@ struct fmt_field_def {
     int default_width;           /* Default column width in characters */
     unsigned int flags;          /* Formatting flags (e.g. FMT_FIELD_KEEP_TAIL) */
     const char *json_key;        /* Key name for JSON output; NULL defaults to name */
-    uint64_t wire_mask;          /* Bitmask for selective daemon RPC requests */
+    const int *dependencies;     /* Wire indices terminated by -1, or NULL */
 };
+
+static inline void
+fmt_add_dependencies(struct output_schema *schema, const struct fmt_field_def *field)
+{
+    const int *dep;
+    for (dep = field->dependencies; dep && *dep >= 0; dep++)
+        output_add(schema, *dep);
+}
 
 /* Parsed output column specification. */
 struct fmt_column {
+    int ui_index;
     const struct fmt_field_def *field; /* Pointer to field metadata */
     int width;                         /* Target column width in characters */
     int right_align;                   /* 1 if right-aligned, 0 for left-aligned */
@@ -52,6 +62,8 @@ struct fmt_column {
 
 /* Parsed custom output request containing all columns and layout options. */
 struct fmt_request {
+    unsigned char *selected;
+    struct output_schema schema;
     struct fmt_column *columns;        /* Dynamically allocated column array */
     int num_columns;                   /* Number of requested columns */
     char delimiter;                    /* Field delimiter character */
@@ -74,27 +86,6 @@ int fmt_output_parse(const char *format, const struct fmt_field_def *fields,
 void fmt_output_free(struct fmt_request *request);
 
 /*
- * Serialize all requested canonical field names into 'buf' separated by spaces.
- * Returns the total buffer length needed (including terminating NUL), similar
- * to snprintf, or -1 on error.
- */
-int fmt_output_fields_string(const struct fmt_request *request,
-                             char *buf, size_t buflen);
-
-/*
- * Allocate and return a space-separated string of requested canonical field names.
- * Returns a dynamically allocated string (caller must free), or NULL on error.
- */
-char *fmt_output_fields_dup(const struct fmt_request *request);
-
-/*
- * Check whether 'field_name' is included in the parsed request's columns.
- * Returns 1 if requested, 0 otherwise.
- */
-int fmt_output_field_requested(const struct fmt_request *request,
-                               const char *field_name);
-
-/*
  * Print tabular header row to 'out' according to column widths and delimiter.
  */
 void fmt_output_print_header(FILE *out, const struct fmt_request *request);
@@ -109,18 +100,6 @@ void fmt_output_print_value(FILE *out, const struct fmt_request *request,
  * Print end-of-line newline character to 'out'.
  */
 void fmt_output_print_eol(FILE *out);
-
-/*
- * Compute the combined wire_mask for all field names appearing in 'fields'.
- */
-uint64_t fmt_fields_mask(const char *fields,
-                         const struct fmt_field_def *defs, int count);
-
-/*
- * Check if field 'name' is present in the space-separated string 'fields'.
- * Returns 1 if present, 0 otherwise.
- */
-int fmt_fields_requested(const char *fields, const char *name);
 
 /*
  * Append a field value to a cJSON record object using the field's json_key.
