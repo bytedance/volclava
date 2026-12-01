@@ -105,7 +105,6 @@ static int modifyAJob (struct modifyReq *, struct submitMbdReply *,
 static bool_t isSignificantChange(struct jRusage *, struct jRusage *, float );
 
 static int checkJobMatch(void *, struct jobInfoReq *, char, char, char, struct gData *, struct uData *, char, enum jobSelectType);
-int ensureJobListCapacity(void ***, int, int *, int);
 static bool_t clusterAdminFlag;
 static void setClusterAdmin(bool_t admin);
 static bool_t requestByClusterAdmin(void);
@@ -1250,7 +1249,7 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
 
         if(singleJob){
             if(checkJobMatch(job, jobInfoReq, allqueues, allusers, allhosts, uGrp, uPtr, searchJobName, JOB_TYPE_JDATA)){
-                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
+                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize);
                 if(ret == LSBE_NO_ERROR){
                     recentJob = job;
                     joblist[numJobs] = job;
@@ -1264,7 +1263,7 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
             struct jData *arrayJob = job->nextJob;
             while(arrayJob != NULL){
                 if(checkJobMatch(arrayJob, jobInfoReq, allqueues, allusers, allhosts, uGrp, uPtr, searchJobName, JOB_TYPE_JDATA)){
-                    ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
+                    ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize);
                     if(ret == LSBE_NO_ERROR){
                         recentJob = arrayJob;
                         joblist[numJobs] = arrayJob;
@@ -1302,7 +1301,7 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
                 if (findLastJob(jobInfoReq->options, jpbw, &recentJob) == FALSE)
                     continue;
 
-                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
+                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize);
                 if (ret == LSBE_NO_ERROR) {
                     joblist[numJobs] = jpbw;
                     numJobs++;
@@ -1566,7 +1565,7 @@ checkJobMatch(void *jobData, struct jobInfoReq *jobInfoReq, char allqueues, char
  * Expand the job list array if it cannot hold numJobs jobs.
  */
 int
-ensureJobListCapacity(void ***joblist, int numJobs, int *arraysize, int type)
+ensureJobListCapacity(void ***joblist, int numJobs, int *arraysize)
 {
     void **biglist;
 

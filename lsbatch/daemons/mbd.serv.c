@@ -36,7 +36,6 @@ extern bool_t xdr_resourceInfoReq(XDR *, struct resourceInfoReq *,
                                   struct LSFHeader *);
 extern int freeShareAcctInfoEnt(struct shareAcctInfoEnt *);
 
-static int packJgrpInfo(struct jgTreeNode *, int, char **, int, int);
 static int packJobOutput(struct jData *, int, char **, const struct output_schema *);
 static void initSubmit(int *, struct submitReq *, struct submitMbdReply *);
 static int sendBack(int, struct submitReq *, struct submitMbdReply *, int);
@@ -48,70 +47,6 @@ static void freeShareResourceInfoReply (struct  lsbShareResourceInfoReply *);
 extern void closeSession(int);
 
 struct controlReq mbdCtrlReq;
-
-static int
-ensureNodeListCapacity(struct nodeList **list, int numNodes, int *arraySize)
-{
-    struct nodeList *bigList;
-
-    if (*arraySize == 0) {
-        *arraySize = 32;
-        *list = (struct nodeList *)calloc(*arraySize, sizeof(struct nodeList));
-        if (*list == NULL)
-            return LSBE_NO_MEM;
-    } else if (numNodes >= *arraySize) {
-        *arraySize *= 2;
-        bigList = (struct nodeList *)realloc(*list,
-                                             *arraySize * sizeof(struct nodeList));
-        if (bigList == NULL) {
-            FREEUP(*list);
-            return LSBE_NO_MEM;
-        }
-        *list = bigList;
-    }
-
-    return LSBE_NO_ERROR;
-}
-
-static int
-selectQmbdSyncJobsByMode(int syncMode, struct jobInfoReq *jobInfoReq,
-                         struct jData ***syncJobList,
-                         struct jobMetaData ***syncJobMetaList,
-                         int *syncListSize)
-{
-    switch (syncMode) {
-        case QMBD_JOB_SYNC_SHM:
-            return selectQmbdShmSyncJobs(jobInfoReq, syncJobMetaList,
-                                         syncListSize);
-        case QMBD_JOB_SYNC_SOCKET:
-            return selectQmbdSocketSyncJobs(jobInfoReq, syncJobList,
-                                            syncListSize);
-        case QMBD_JOB_SYNC_OFF:
-        default:
-            *syncListSize = 0;
-            return LSBE_NO_JOB;
-    }
-}
-
-static int
-selectQmbdSyncJgrpsByMode(int syncMode, struct jobInfoReq *jobInfoReq,
-                          struct nodeList **syncJgrplist,
-                          struct jobMetaData ***syncJobMetaList,
-                          int *syncListSize)
-{
-    switch (syncMode) {
-        case QMBD_JOB_SYNC_SHM:
-            return selectQmbdShmSyncJgrps(jobInfoReq, syncJobMetaList,
-                                          syncListSize);
-        case QMBD_JOB_SYNC_SOCKET:
-            return selectQmbdSocketSyncJgrps(jobInfoReq, syncJgrplist,
-                                             syncListSize);
-        case QMBD_JOB_SYNC_OFF:
-        default:
-            *syncListSize = 0;
-            return LSBE_NO_JOB;
-    }
-}
 
 static int
 mergeQmbdSyncReply(int reply, int syncReply)
@@ -447,22 +382,6 @@ sendback:
 
 
 int
-checkUseSelectJgrps(struct LSFHeader *reqHdr, struct jobInfoReq *req)
-{
-
-    if (req->jobId != 0 && !(req->options & JGRP_ARRAY_INFO))
-        return(FALSE);
-
-
-    if ((req->jobName[0] == '\0') &&
-        !(req->options & JGRP_ARRAY_INFO))
-        return(FALSE);
-
-    return(TRUE);
-}
-
-
-int
 do_jobInfoReq(XDR *xdrs,
               int chfd,
               struct sockaddr_in *from,
@@ -477,18 +396,15 @@ do_jobInfoReq(XDR *xdrs,
     struct jobInfoReq       syncJobInfoReq;
     struct jobInfoHead      jobInfoHead;
     int                     reply = 0;
-    int                     i, len, result = -1, listSize = 0;
+    int                     i, len, result = -1;
     int                     baseListSize = 0;
     int                     syncListSize = 0;
-    int                     nodeArraySize = 0;
     int                     syncReply = LSBE_NO_JOB;
     struct LSFHeader        replyHdr;
-    struct nodeList        *jgrplist = NULL;
-    struct nodeList        *syncJgrplist = NULL;
     struct jData          **joblist = NULL;
     struct jData          **syncJobList = NULL;
     struct jobMetaData    **syncJobMetaList = NULL;
-    int                     selectJgrpsFlag = FALSE;
+    int                     groups;
     int                     syncMode = QMBD_JOB_SYNC_OFF;
     struct hData *hPtr;
     char                   *syncJobName = NULL;
@@ -523,114 +439,34 @@ do_jobInfoReq(XDR *xdrs,
             syncMode = qmbdJobSyncMode;
         if (jobInfoReq.jobName != NULL)
             syncJobInfoReq.jobName = syncJobName = safeSave(jobInfoReq.jobName);
-        if ((selectJgrpsFlag = checkUseSelectJgrps(reqHdr, &jobInfoReq))
-            == TRUE) {
-            reply = selectJgrps(&jobInfoReq, (void **)&jgrplist, &baseListSize);
-            syncReply = selectQmbdSyncJgrpsByMode(syncMode, &syncJobInfoReq,
-                                                  &syncJgrplist,
-                                                  &syncJobMetaList,
-                                                  &syncListSize);
-            reply = mergeQmbdSyncReply(reply, syncReply);
-
-            if (syncMode == QMBD_JOB_SYNC_SHM) {
-                listSize = baseListSize;
-            } else {
-                listSize = baseListSize + syncListSize;
-                nodeArraySize = baseListSize;
-                for (i = baseListSize; reply == LSBE_NO_ERROR && i < listSize; i++) {
-                    if (ensureNodeListCapacity(&jgrplist, i, &nodeArraySize)
-                        != LSBE_NO_ERROR) {
-                        reply = LSBE_NO_MEM;
-                        break;
-                    }
-                    jgrplist[i] = syncJgrplist[i - baseListSize];
-                }
-                FREEUP(syncJgrplist);
-                if (reply != LSBE_NO_ERROR && reply != LSBE_NO_JOB) {
-                    FREEUP(jgrplist);
-                    jgrplist = NULL;
-                    listSize = 0;
-                }
-            }
+        groups = (requestOptions & JGRP_ARRAY_INFO) ||
+                 (!jobInfoReq.jobId && jobInfoReq.jobName[0]);
+        reply = groups ? selectJgrps(&jobInfoReq, &joblist, &baseListSize)
+                       : selectJobs(&jobInfoReq, &joblist, &baseListSize);
+        if (syncMode == QMBD_JOB_SYNC_SHM) {
+            syncReply = groups ? selectQmbdShmSyncJgrps(&syncJobInfoReq, &syncJobMetaList, &syncListSize)
+                               : selectQmbdShmSyncJobs(&syncJobInfoReq, &syncJobMetaList, &syncListSize);
+        } else if (syncMode == QMBD_JOB_SYNC_SOCKET) {
+            syncReply = groups ? selectQmbdSocketSyncJgrps(&syncJobInfoReq, &syncJobList, &syncListSize)
+                               : selectQmbdSocketSyncJobs(&syncJobInfoReq, &syncJobList, &syncListSize);
         }
-        else {
-            reply = selectJobs(&jobInfoReq, &joblist, &baseListSize);
-            syncReply = selectQmbdSyncJobsByMode(syncMode, &syncJobInfoReq,
-                                                 &syncJobList,
-                                                 &syncJobMetaList,
-                                                 &syncListSize);
-            reply = mergeQmbdSyncReply(reply, syncReply);
-            /*
-             * Incremental sync entries are newer than the base snapshot.  For
-             * LAST_JOB, keep the sync-side match when one exists.
-             */
-            if ((syncMode == QMBD_JOB_SYNC_SHM
-                 || syncMode == QMBD_JOB_SYNC_SOCKET)
-                && (jobInfoReq.options & LAST_JOB)) {
-                if (syncListSize)
-                    baseListSize = 0;
-                else if (baseListSize)
-                    baseListSize = 1;
-            }
-
-            listSize = (syncMode == QMBD_JOB_SYNC_SHM) ?
-                       baseListSize : baseListSize + syncListSize;
-            for (i = 0; i < baseListSize; i++) {
-                if (ensureNodeListCapacity(&jgrplist, i, &nodeArraySize)
-                    != LSBE_NO_ERROR) {
-                    reply = LSBE_NO_MEM;
-                    break;
-                }
-                jgrplist[i].info = (void *)joblist[i];
-                jgrplist[i].isJData = TRUE;
-            }
-            if (syncMode != QMBD_JOB_SYNC_SHM) {
-                for (; reply == LSBE_NO_ERROR && i < listSize; i++) {
-                    if (ensureNodeListCapacity(&jgrplist, i, &nodeArraySize)
-                        != LSBE_NO_ERROR) {
-                        reply = LSBE_NO_MEM;
-                        break;
-                    }
-                    jgrplist[i].info = (void *)syncJobList[i - baseListSize];
-                    jgrplist[i].isJData = TRUE;
-                }
-            }
-
-            FREEUP(syncJobList);
-            FREEUP(joblist);
-            if (reply != LSBE_NO_ERROR && reply != LSBE_NO_JOB) {
-                FREEUP(jgrplist);
-                jgrplist = NULL;
-                listSize = 0;
-            }
-        }
+        reply = mergeQmbdSyncReply(reply, syncReply);
+        if (!groups && syncMode != QMBD_JOB_SYNC_OFF && (requestOptions & LAST_JOB))
+            baseListSize = syncListSize ? 0 : MIN(baseListSize, 1);
+        if (reply != LSBE_NO_ERROR)
+            baseListSize = syncListSize = 0;
         FREEUP(syncJobName);
     }
     xdr_lsffree(xdr_jobInfoReq, (char *) &jobInfoReq, reqHdr);
 
-    /*
-     * SHM results are returned as metadata-backed XDR records after the normal
-     * jData/jgrp records.  Socket results are already replayed as qmbd-local
-     * jData nodes and are counted in listSize.
-     */
-    jobInfoHead.numJobs = listSize
-                          + ((syncMode == QMBD_JOB_SYNC_SHM) ?
-                             syncListSize : 0);
-
+    jobInfoHead.numJobs = baseListSize + syncListSize;
     if (jobInfoHead.numJobs > 0)
-        jobInfoHead.jobIds = my_calloc(jobInfoHead.numJobs,
-                                       sizeof(LS_LONG_INT), fname);
-    for (i = 0; i < listSize; i++){
-        if (!jgrplist[i].isJData)
-            jobInfoHead.jobIds[i] = 0;
-        else
-            jobInfoHead.jobIds[i] = ((struct jData *)jgrplist[i].info)->jobId;
-    }
-    if (syncMode == QMBD_JOB_SYNC_SHM) {
-        int metaIdx;
-        for (metaIdx = 0; metaIdx < syncListSize; metaIdx++)
-            jobInfoHead.jobIds[listSize + metaIdx] = syncJobMetaList[metaIdx]->jobId;
-    }
+        jobInfoHead.jobIds = my_calloc(jobInfoHead.numJobs, sizeof(*jobInfoHead.jobIds), fname);
+    for (i = 0; i < baseListSize; i++)
+        jobInfoHead.jobIds[i] = joblist[i]->jobId;
+    for (i = 0; i < syncListSize; i++)
+        jobInfoHead.jobIds[baseListSize + i] = syncMode == QMBD_JOB_SYNC_SHM
+            ? syncJobMetaList[i]->jobId : syncJobList[i]->jobId;
 
     i = jobInfoHead.numHosts = 0;
     if (requestOptions & HOST_NAME) {
@@ -682,18 +518,15 @@ endHeader:
 
     for (i = 0; i < jobInfoHead.numJobs; i++) {
         int remain = jobInfoHead.numJobs - i - 1;
-        if (i >= listSize) {
-            struct jobMetaData *meta = syncJobMetaList[i - listSize];
+        int syncIndex = i - baseListSize;
+        if (syncIndex >= 0 && syncMode == QMBD_JOB_SYNC_SHM) {
+            struct jobMetaData *meta = syncJobMetaList[syncIndex];
             result = schema ? chanWriteQmbdShmJobOutput(chfd, meta, remain, schema)
                             : chanWriteQmbdShmJobXdr(chfd, meta, remain);
         } else {
-            if (jgrplist[i].isJData) {
-                struct jData *job = jgrplist[i].info;
-                len = schema ? packJobOutput(job, remain, &buf, schema)
-                             : packJobInfo(job, remain, &buf, schedule, requestOptions, reqHdr->version);
-            } else {
-                len = packJgrpInfo(jgrplist[i].info, remain, &buf, schedule, reqHdr->version);
-            }
+            struct jData *job = syncIndex < 0 ? joblist[i] : syncJobList[syncIndex];
+            len = schema ? packJobOutput(job, remain, &buf, schema)
+                         : packJobInfo(job, remain, &buf, schedule, requestOptions, reqHdr->version);
             if (len < 0 || chanWriteNonBlock_(chfd, buf, len, DEF_WRITE_TIMEOUT) != len)
                 result = -1;
             FREEUP(buf);
@@ -706,74 +539,10 @@ endHeader:
     if (!isQmbd)
         chanClose_(chfd);
 done:
-    FREEUP(jgrplist);
+    FREEUP(joblist);
+    FREEUP(syncJobList);
     FREEUP(syncJobMetaList);
     return result;
-}
-
-static int
-packJgrpInfo(struct jgTreeNode * jgNode, int remain, char **replyBuf, int schedule, int version)
-{
-    struct jobInfoReply jobInfoReply;
-    struct submitReq jobBill;
-    struct LSFHeader hdr;
-    char  *request_buf = NULL;
-    static char fname[] = "packJgrpInfo";
-    XDR xdrs;
-    int i, len;
-
-    jobInfoReply.jobId        = 0;
-    jobInfoReply.numReasons   = 0;
-    jobInfoReply.reasons      = 0;
-    jobInfoReply.subreasons   = 0;
-
-    jobInfoReply.startTime    = 0;
-    jobInfoReply.predictedStartTime = 0;
-    jobInfoReply.endTime      = 0;
-
-    jobInfoReply.cpuTime      = 0;
-    jobInfoReply.numToHosts   = 0;
-    jobInfoReply.jobBill      = &jobBill;
-
-    jobInfoReply.jType             = jgNode->nodeType;
-    jobInfoReply.parentGroup       = jgrpNodeParentPath(jgNode);
-    jobInfoReply.jName             = jgNode->name;
-    jobInfoReply.jobBill->jobName  = jgNode->name;
-
-    jobInfoReply.nIdx = 0;
-    len = 4 * MAX_LSB_NAME_LEN + 3 * MAXLINELEN + 2 * MAXHOSTNAMELEN
-        + 7 * MAXFILENAMELEN + sizeof(struct submitReq)
-        + sizeof(struct jobInfoReply)
-        + MAX_LSB_NAME_LEN + 2 * MAXFILENAMELEN
-        + sizeof(time_t)
-        + strlen(jobInfoReply.jobBill->dependCond)
-        + 100
-        + sizeof(int)
-        + strlen(jobInfoReply.parentGroup)
-        + strlen(jobInfoReply.jName)
-        + (NUM_JGRP_COUNTERS + 1) * sizeof(int);
-
-    len = (len * 4) / 4;
-
-    request_buf = (char *) my_malloc(len, "packJgrpInfo");
-    xdrmem_create(&xdrs, request_buf, len, XDR_ENCODE);
-    initLSFHeader_(&hdr);
-    hdr.reserved = MIN(remain, USHRT_MAX);
-    hdr.version = version;
-
-    if (!xdr_encodeMsg(&xdrs, (char *) &jobInfoReply,
-                       &hdr, xdr_jobInfoReply, 0, NULL)) {
-        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL, fname,
-                  "xdr_encodeMsg", "jobInfoReply");
-        xdr_destroy(&xdrs);
-        FREEUP (request_buf);
-        return -1;
-    }
-    i = XDR_GETPOS(&xdrs);
-    *replyBuf = request_buf;
-    xdr_destroy(&xdrs);
-    return (i);
-
 }
 
 static int

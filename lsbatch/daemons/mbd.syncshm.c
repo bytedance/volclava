@@ -11,7 +11,6 @@
 #include <sys/shm.h>
 #include <time.h>
 
-extern int ensureJobListCapacity(void ***, int, int *, int);
 extern int findLastJob(int, struct jData *, struct jData **);
 
 long long syncShmXdrBufferSize = 0;     /* SHM XDR ring size in bytes. */
@@ -599,7 +598,7 @@ selectQmbdShmSyncJobs(struct jobInfoReq *jobInfoReq,
                                  allusers, allhosts, uGrp, uPtr,
                                  searchJobName, JOB_TYPE_METADATA)) {
             ret = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                        &arraysize, JOB_TYPE_METADATA);
+                                        &arraysize);
             if (ret != LSBE_NO_ERROR) {
                 FREEUP(joblist);
                 return ret;
@@ -767,7 +766,7 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                     && checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
                     retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                     &arraysize, JOB_TYPE_METADATA);
+                                                     &arraysize);
                     if (retError != LSBE_NO_ERROR) {
                         FREEUP(joblist);
                         freeIdxList(idxList);
@@ -785,8 +784,7 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                     if (checkQmbdShmJgrpMatch(jobInfoReq, meta, allqueues,
                                               allusers, allhosts, uGrp, idxList)) {
                         retError = ensureJobListCapacity((void ***)&joblist,
-                                                         numJobs, &arraysize,
-                                                         JOB_TYPE_METADATA);
+                                                         numJobs, &arraysize);
                         if (retError != LSBE_NO_ERROR) {
                             FREEUP(joblist);
                             freeIdxList(idxList);
@@ -798,7 +796,7 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
             } else if (checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
                 retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                 &arraysize, JOB_TYPE_METADATA);
+                                                 &arraysize);
                 if (retError != LSBE_NO_ERROR) {
                     FREEUP(joblist);
                     freeIdxList(idxList);
