@@ -155,7 +155,7 @@ extern int            qmbdSocketSyncSubmitJob(struct submitReq *, struct jData *
 extern int            selectQmbdSocketSyncJobs(struct jobInfoReq *,
                                                struct jData ***, int *);
 extern int            selectQmbdSocketSyncJgrps(struct jobInfoReq *,
-                                                struct nodeList **, int *);
+                                                struct jData ***, int *);
 /*------------------- socket job synchronization end -----------------------*/
 
 extern int packJobInfo(struct jData *, int, char **, int, int, int);

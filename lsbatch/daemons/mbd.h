@@ -1146,6 +1146,7 @@ extern int                  newJob(struct submitReq *,
 extern int                  chkAskedHosts(int, char **, int, int *,
                                           struct askedHost **,
                                           int *, int *, int);
+extern int ensureJobListCapacity(void ***, int, int *);
 extern int                  selectJobs(struct jobInfoReq *,
                                       struct jData ***, int *);
 extern int                  signalJob(struct signalReq *, struct lsfAuth *);

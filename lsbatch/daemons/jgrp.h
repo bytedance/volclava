@@ -94,11 +94,6 @@ typedef struct treeObserver       TREE_OBSERVER_T;
 extern char               treeFile[];
 
 
-struct nodeList {
-    int 	isJData;
-    void        *info;
-};
-
 extern struct jgTreeNode *groupRoot;
 
 extern void               treeInit();
@@ -128,7 +123,7 @@ extern void               putOntoTree(struct jData *, int jobType);
 extern void               printTreeStruct(char *);
 extern int 		  jgrpPermitOk(struct lsfAuth *, struct jgTreeNode *);
 extern int                selectJgrps (struct jobInfoReq *,
-                                       void **, int *);
+                                       struct jData ***, int *);
 extern void               updJgrpCountByOp(struct jgTreeNode *, int);
 extern char              *myName(char * );
 extern void               freeJarray(struct jarray *);
