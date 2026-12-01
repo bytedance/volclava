@@ -603,7 +603,6 @@ doAcceptConn(void)
     client->inprogress = FALSE;
     client->fromHost   = fromHost;
     client->from       = from;
-    client->clientMasks = 0;
     client->reqbuf = NULL;
 
 }
