@@ -20,7 +20,6 @@
  */
 
 #include "lim.h"
-#include "../intlib/outfields.h"
 
 #define NL_SETN 24
 
@@ -33,14 +32,6 @@ static int copyResource (struct resourceInfoReply *,
 static void freeResourceInfoReply (struct resourceInfoReply *);
 
 
-int
-limPruneHostInfoFlags(int flags, uint64_t mask)
-{
-    if (mask & (LIM_OUTPUT_SERVER | LIM_OUTPUT_WINDOWS))
-        return flags & HINFO_SERVER;
-
-    return 0;
-}
 
 void
 pingReq(XDR *xdrs, struct sockaddr_in *from, struct LSFHeader *reqHdr)
@@ -422,12 +413,6 @@ hostInfoReq(XDR *xdrs,
         xdr_lsffree(xdr_decisionReq, (char *) &hostInfoRequest, reqHdr);
         goto Reply1;
     }
-    if ((logclass & (LC_TRACE | LC_COMM))
-        && hostInfoRequest.outputFields != NULL
-        && hostInfoRequest.outputFields[0] != '\0') {
-        ls_syslog(LOG_DEBUG, "%s: custom output fields: %s",
-                  fname, hostInfoRequest.outputFields);
-    }
 
     if (! (hostInfoRequest.ofWhat == OF_HOSTS
            && hostInfoRequest.numPrefs == 2
@@ -441,7 +426,6 @@ hostInfoReq(XDR *xdrs,
             for (i = 0; i < hostInfoRequest.numPrefs; i++)
                 free(hostInfoRequest.preferredHosts[i]);
             free(hostInfoRequest.preferredHosts);
-            FREEUP(hostInfoRequest.outputFields);
             return;
         }
     }
@@ -538,53 +522,26 @@ hostInfoReq(XDR *xdrs,
         infoPtr->rexPriority = candidates[i]->rexPriority;
     }
 
-    if (hostInfoRequest.outputFields
-        && hostInfoRequest.outputFields[0] != '\0') {
-        uint64_t mask = OUTPUT_MASK(hostInfoRequest.outputFields, lim);
-        int needsModel;
-
-        needsModel = (mask & (LIM_OUTPUT_MODEL | LIM_OUTPUT_CPU_FACTOR));
-        hostInfoReply.nIndex = 0;
-        for (i = 0; i < ncandidates; i++) {
-            struct shortHInfo *infoPtr = &hostInfoReply.hostMatrix[i];
-
-            if (!(mask & LIM_OUTPUT_TYPE))
-                infoPtr->hTypeIndx = -1;
-            if (!needsModel)
-                infoPtr->hModelIndx = -1;
-            if (!(mask & (LIM_OUTPUT_MAX_CPUS | LIM_OUTPUT_N_PROCS)))
-                infoPtr->maxCpus = 0;
-            if (!(mask & LIM_OUTPUT_MAX_MEM))
-                infoPtr->maxMem = 0;
-            if (!(mask & LIM_OUTPUT_MAX_SWAP))
-                infoPtr->maxSwap = 0;
-            if (!(mask & LIM_OUTPUT_MAX_TMP))
-                infoPtr->maxTmp = 0;
-            if (!(mask & LIM_OUTPUT_RESOURCES)) {
-                infoPtr->resClass = 0;
-                infoPtr->nRInt = 0;
-            }
-            if (!(mask & LIM_OUTPUT_WINDOWS))
-                infoPtr->windows = "-";
-            infoPtr->flags = limPruneHostInfoFlags(infoPtr->flags, mask);
-        }
-    }
     limReplyCode = LIME_NO_ERR;
-
     if (reqHdr->opCode == LIM_HOST_OUTPUT) {
-        hostInfoReply.outputMask =
-            OUTPUT_MASK(hostInfoRequest.outputFields, lim);
+        hostInfoReply.schema = hostInfoRequest.schema;
+        output_add(&hostInfoReply.schema, LIM_OUTPUT_HOST_NAME);
+        hostInfoReply.nIndex = 0;
+        for (i = 0; i < ncandidates; i++)
+            hostInfoReply.hostMatrix[i].flags &= HINFO_SERVER;
         outputInfo = *hostInfoReply.shortLsInfo;
-        if (!(hostInfoReply.outputMask & LIM_OUTPUT_TYPE)) outputInfo.nTypes = 0;
-        if (!(hostInfoReply.outputMask & (LIM_OUTPUT_MODEL | LIM_OUTPUT_CPU_FACTOR))) outputInfo.nModels = 0;
-        if (!(hostInfoReply.outputMask & LIM_OUTPUT_RESOURCES)) outputInfo.nRes = 0;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_TYPE))
+            outputInfo.nTypes = 0;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_MODEL))
+            outputInfo.nModels = 0;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_RESOURCES))
+            outputInfo.nRes = 0;
         hostInfoReply.shortLsInfo = &outputInfo;
     }
 Reply:
     for (i = 0; i < hostInfoRequest.numPrefs; i++)
         free(hostInfoRequest.preferredHosts[i]);
     free(hostInfoRequest.preferredHosts);
-    FREEUP(hostInfoRequest.outputFields);
 
 Reply1:
     freeResVal (&resVal);
@@ -599,7 +556,7 @@ Reply1:
         bufSize = MAX(bufSize, 4*MSGSIZE);
         if (reqHdr->opCode == LIM_HOST_OUTPUT) {
             struct shortLsInfo *info = hostInfoReply.shortLsInfo;
-            outputSize = 128 + (size_t)(info->nTypes + info->nModels + info->nRes)
+            outputSize = sizeof(hostInfoReply.schema) + 128 + (size_t)(info->nTypes + info->nModels + info->nRes)
                                     * (MAXLSFNAMELEN + 16);
             for (i = 0; i < hostInfoReply.nHost; i++) {
                 struct shortHInfo *row = &hostInfoReply.hostMatrix[i];
@@ -684,7 +641,7 @@ infoReq(XDR *xdrs, struct sockaddr_in *from, struct LSFHeader *reqHdr, int s)
     if (reqHdr->length == 4) {
         int capability = 0;
         char capabilityReply[LSF_HEADER_LEN];
-        if (!xdr_int(xdrs, &capability) || capability != LIM_OUTPUT_CAPABILITY) {
+        if (!xdr_int(xdrs, &capability) || capability != LIM_OUTPUT_PROBE) {
             errorBack(from, reqHdr, LIME_BAD_DATA, s);
             return;
         }

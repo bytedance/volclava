@@ -92,14 +92,13 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
                 FREEUP(decisionReqPtr->preferredHosts[i]);
         }
         FREEUP(decisionReqPtr->preferredHosts);
-        FREEUP(decisionReqPtr->outputFields);
         return TRUE;
     }
 
     if (xdrs->x_op == XDR_DECODE) {
         decisionReqPtr->resReq[0] = '\0';
         decisionReqPtr->hostType[0] = '\0';
-        decisionReqPtr->outputFields = NULL;
+        decisionReqPtr->schema.count = 0;
     }
 
     if (!(xdr_enum(xdrs, (int *) &decisionReqPtr->ofWhat) &&
@@ -126,7 +125,7 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
         return (FALSE);
     }
     if (hasOutputFields) {
-        if (!xdr_var_string(xdrs, &decisionReqPtr->outputFields))
+        if (!xdr_outputSchema(xdrs, &decisionReqPtr->schema, LIM_WIRE_COUNT))
             return (FALSE);
     }
 
@@ -1353,6 +1352,92 @@ xdr_hostName(XDR *xdrs,
     return TRUE;
 }
 
+static bool_t
+lim_host_name(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    char *name = row->hostName;
+    return xdr_string(xdrs, &name, MAXHOSTNAMELEN);
+}
+
+static bool_t
+lim_windows(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_var_string(xdrs, &row->windows);
+}
+
+static bool_t
+lim_resources(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    int j;
+    if (!xdr_int(xdrs, &row->resClass) || !xdr_int(xdrs, &row->nRInt) ||
+        row->nRInt < 0 || row->nRInt > GET_INTNUM(nRes)) return FALSE;
+    /* The legacy scalar bitmap indexes the resource-name table. */
+    if (!row->nRInt && nRes < 32 &&
+        ((unsigned int)row->resClass >> nRes)) return FALSE;
+    if (xdrs->x_op == XDR_DECODE && row->nRInt) {
+        row->resBitMaps = calloc(GET_INTNUM(nRes), sizeof(int));
+        if (!row->resBitMaps) return FALSE;
+    }
+    for (j = 0; j < row->nRInt; j++)
+        if (!xdr_int(xdrs, &row->resBitMaps[j])) return FALSE;
+    return TRUE;
+}
+
+static bool_t
+lim_type(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->hTypeIndx);
+}
+
+static bool_t
+lim_model(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->hModelIndx);
+}
+
+static bool_t
+lim_max_cpus(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->maxCpus);
+}
+
+static bool_t
+lim_max_mem(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->maxMem);
+}
+
+static bool_t
+lim_max_swap(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->maxSwap);
+}
+
+static bool_t
+lim_server(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->flags);
+}
+
+static bool_t
+lim_max_tmp(XDR *xdrs, struct shortHInfo *row, int nRes)
+{
+    return xdr_int(xdrs, &row->maxTmp);
+}
+
+static bool_t (*const lim_members[LIM_WIRE_COUNT])(XDR *, struct shortHInfo *, int) = {
+    [LIM_OUTPUT_HOST_NAME] = lim_host_name,
+    [LIM_OUTPUT_WINDOWS] = lim_windows,
+    [LIM_OUTPUT_RESOURCES] = lim_resources,
+    [LIM_OUTPUT_TYPE] = lim_type,
+    [LIM_OUTPUT_MODEL] = lim_model,
+    [LIM_OUTPUT_MAX_CPUS] = lim_max_cpus,
+    [LIM_OUTPUT_MAX_MEM] = lim_max_mem,
+    [LIM_OUTPUT_MAX_SWAP] = lim_max_swap,
+    [LIM_OUTPUT_SERVER] = lim_server,
+    [LIM_OUTPUT_MAX_TMP] = lim_max_tmp,
+};
+
 /* Typed LIM output owns its metadata and rows, unlike the legacy decoder. */
 bool_t
 xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
@@ -1375,11 +1460,7 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
         reply->nHost = 0;
         return TRUE;
     }
-    if (xdrs->x_op == XDR_ENCODE
-        && (reply->outputMask & ~LIM_OUTPUT_VALID_MASK))
-        return FALSE;
-    if (!xdr_outputMask(xdrs, &reply->outputMask)
-        || (reply->outputMask & ~LIM_OUTPUT_VALID_MASK))
+    if (!xdr_outputSchema(xdrs, &reply->schema, LIM_WIRE_COUNT))
         return FALSE;
 
     if (!xdr_int(xdrs, &reply->nHost)
@@ -1390,6 +1471,8 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
         || info->nModels < 0 || info->nModels > MAXMODELS
         || !xdr_int(xdrs, &info->nRes)
         || info->nRes < 0 || info->nRes > 65536)
+        return FALSE;
+    if (!output_has(&reply->schema, LIM_OUTPUT_HOST_NAME))
         return FALSE;
     if (xdrs->x_op == XDR_DECODE && info->nRes) {
         info->resName = calloc(info->nRes, sizeof(char *));
@@ -1408,40 +1491,18 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
     }
     for (i = 0; i < reply->nHost; i++) {
         struct shortHInfo *row = &reply->hostMatrix[i];
-        char *name = row->hostName;
         if (xdrs->x_op == XDR_DECODE) {
             row->hTypeIndx = MAXTYPES;
             row->hModelIndx = MAXMODELS;
         }
-        if (!xdr_string(xdrs, &name, MAXHOSTNAMELEN)) return FALSE;
-#define LIM_MEMBER(bits, member) \
-        if ((reply->outputMask & (bits)) && !xdr_int(xdrs, &row->member)) return FALSE;
-        LIM_MEMBER(LIM_OUTPUT_TYPE, hTypeIndx)
-        LIM_MEMBER(LIM_OUTPUT_MODEL | LIM_OUTPUT_CPU_FACTOR, hModelIndx)
-        LIM_MEMBER(LIM_OUTPUT_MAX_CPUS | LIM_OUTPUT_N_PROCS, maxCpus)
-        LIM_MEMBER(LIM_OUTPUT_MAX_MEM, maxMem)
-        LIM_MEMBER(LIM_OUTPUT_MAX_SWAP, maxSwap)
-        LIM_MEMBER(LIM_OUTPUT_SERVER | LIM_OUTPUT_WINDOWS, flags)
-        LIM_MEMBER(LIM_OUTPUT_MAX_TMP, maxTmp)
-#undef LIM_MEMBER
+        for (j = 0; j < reply->schema.count; j++)
+            if (!lim_members[reply->schema.index[j]](xdrs, row, info->nRes))
+                return FALSE;
         if (xdrs->x_op == XDR_DECODE) {
-            if (row->hTypeIndx < 0 || row->hTypeIndx >= info->nTypes) row->hTypeIndx = MAXTYPES;
-            if (row->hModelIndx < 0 || row->hModelIndx >= info->nModels) row->hModelIndx = MAXMODELS;
-        }
-        if ((reply->outputMask & LIM_OUTPUT_WINDOWS) && !xdr_var_string(xdrs, &row->windows))
-            return FALSE;
-        if (reply->outputMask & LIM_OUTPUT_RESOURCES) {
-            if (!xdr_int(xdrs, &row->resClass) || !xdr_int(xdrs, &row->nRInt) ||
-                row->nRInt < 0 || row->nRInt > GET_INTNUM(info->nRes)) return FALSE;
-            /* The legacy scalar bitmap indexes the resource-name table. */
-            if (!row->nRInt && info->nRes < 32 &&
-                ((unsigned int)row->resClass >> info->nRes)) return FALSE;
-            if (xdrs->x_op == XDR_DECODE && row->nRInt) {
-                row->resBitMaps = calloc(GET_INTNUM(info->nRes), sizeof(int));
-                if (!row->resBitMaps) return FALSE;
-            }
-            for (j = 0; j < row->nRInt; j++)
-                if (!xdr_int(xdrs, &row->resBitMaps[j])) return FALSE;
+            if (row->hTypeIndx < 0 || row->hTypeIndx >= info->nTypes)
+                row->hTypeIndx = MAXTYPES;
+            if (row->hModelIndx < 0 || row->hModelIndx >= info->nModels)
+                row->hModelIndx = MAXMODELS;
         }
     }
     return TRUE;

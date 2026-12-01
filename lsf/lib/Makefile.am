@@ -5,8 +5,9 @@ AM_CPPFLAGS = -I../
 
 lib_LIBRARIES = liblsf.a
 
+# lib.info.c uses the field registry even in tools that link only liblsf.
 liblsf_a_SOURCES = \
-lib.channel.c lib.err.c lib.limits.c lib.rcp.c lib.so.c lib.xdr.c \
+../intlib/outfields.c lib.channel.c lib.err.c lib.limits.c lib.rcp.c lib.so.c lib.xdr.c \
 lib.comm.c lib.errno.c lib.load.c lib.rdwr.c lib.sock.c lib.xdrlim.c \
 lib.conf.c lib.esub.c lib.lsf.c lib.res.c lib.syntax.c lib.xdrmisc.c \
 lib.confmisc.c lib.daemoninfo.c lib.misc.c lib.resctrl.c lib.syslog.c lib.xdrnio.c \

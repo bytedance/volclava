@@ -12,8 +12,6 @@
 #include <time.h>
 
 extern int ensureJobListCapacity(void ***, int, int *, int);
-extern int packJobInfo(struct jData *, int, char **, int, int, int,
-                       const char *);
 extern int findLastJob(int, struct jData *, struct jData **);
 
 long long syncShmXdrBufferSize = 0;     /* SHM XDR ring size in bytes. */
@@ -266,7 +264,7 @@ addJobToSyncShm(struct jData *job, int parentIndex)
     if (getShmAttachCount(shm->shmId) <= 1)
         return -1;
 
-    xdrLen = packJobInfo(job, 0, &xdrBuf, 0, 0, 0, NULL);
+    xdrLen = packJobInfo(job, 0, &xdrBuf, 0, 0, 0);
     if (xdrLen < 0 || xdrBuf == NULL)
         return -1;
 
@@ -999,7 +997,7 @@ getBufferUsedBytes(struct bufferQueue *queue)
 /* Copy the ring entry before decoding, including entries crossing its end. */
 int
 chanWriteQmbdShmJobOutput(int chfd, struct jobMetaData *meta, int remain,
-                         const char *fields)
+                         const struct output_schema *fields)
 {
     char *packet, *output = NULL;
     int first, length, result = -1;

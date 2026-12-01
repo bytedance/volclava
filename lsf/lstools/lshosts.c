@@ -401,46 +401,106 @@ make_resource_string(struct hostInfo *hostInfo)
 
 
 static const char *
-get_host_field_value(struct hostInfo *hostInfo, const char *field,
-                     unitTypes unit, const char *resources,
-                     char *buf, size_t buflen)
+lim_host_name(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
 {
-    if (strcmp(field, "HOST_NAME") == 0) {
-        return hostInfo->hostName[0] ? hostInfo->hostName : "-";
-    } else if (strcmp(field, "TYPE") == 0) {
-        return hostInfo->hostType && hostInfo->hostType[0]
-               ? hostInfo->hostType : "-";
-    } else if (strcmp(field, "MODEL") == 0) {
-        return hostInfo->hostModel && hostInfo->hostModel[0]
-               ? hostInfo->hostModel : "-";
-    } else if (strcmp(field, "CPUF") == 0) {
-        snprintf(buf, buflen, "%.1f", hostInfo->cpuFactor);
-    } else if (strcmp(field, "NCPUS") == 0) {
-        format_int(hostInfo->maxCpus, buf, buflen);
-    } else if (strcmp(field, "MAXMEM") == 0) {
-        format_space(hostInfo->maxMem, unit, buf, buflen);
-    } else if (strcmp(field, "MAXSWP") == 0) {
-        format_space(hostInfo->maxSwap, unit, buf, buflen);
-    } else if (strcmp(field, "SERVER") == 0) {
-        snprintf(buf, buflen, "%s", hostInfo->isServer ? I18N_Yes : I18N_No);
-    } else if (strcmp(field, "RESOURCES") == 0) {
-        return resources;
-    } else if (strcmp(field, "MAXTMP") == 0) {
-        format_space(hostInfo->maxTmp, unit, buf, buflen);
-    } else if (strcmp(field, "NPROCS") == 0) {
-        format_int(hostInfo->maxCpus, buf, buflen);
-    } else if (strcmp(field, "RUN_WINDOWS") == 0) {
-        if (hostInfo->isServer)
-            return hostInfo->windows && hostInfo->windows[0] &&
-                   strcmp(hostInfo->windows, "-") != 0
-                   ? hostInfo->windows : "always open";
-        else
-            snprintf(buf, buflen, "-");
-    } else {
-        snprintf(buf, buflen, "-");
-    }
+    return hostInfo->hostName[0] ? hostInfo->hostName : "-";
+}
+
+static const char *
+lim_type(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return hostInfo->hostType && hostInfo->hostType[0]
+           ? hostInfo->hostType : "-";
+}
+
+static const char *
+lim_model(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return hostInfo->hostModel && hostInfo->hostModel[0]
+           ? hostInfo->hostModel : "-";
+}
+
+static const char *
+lim_cpuf(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%.1f", hostInfo->cpuFactor);
     return buf;
 }
+
+static const char *
+lim_ncpus(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_int(hostInfo->maxCpus, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_maxmem(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxMem, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_maxswp(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxSwap, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_server(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s", hostInfo->isServer ? I18N_Yes : I18N_No);
+    return buf;
+}
+
+static const char *
+lim_resources(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return resources;
+}
+
+static const char *
+lim_maxtmp(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxTmp, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_nprocs(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_int(hostInfo->maxCpus, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_run_windows(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    if (hostInfo->isServer)
+        return hostInfo->windows && hostInfo->windows[0] &&
+               strcmp(hostInfo->windows, "-") != 0
+               ? hostInfo->windows : "always open";
+    else
+        snprintf(buf, buflen, "-");
+    return buf;
+}
+
+static const char *(*const lim_getters[OUTPUT_LIM_FIELDS_COUNT])(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen) = {
+    [LIM_UI_HOST_NAME] = lim_host_name,
+    [LIM_UI_TYPE] = lim_type,
+    [LIM_UI_MODEL] = lim_model,
+    [LIM_UI_CPUF] = lim_cpuf,
+    [LIM_UI_NCPUS] = lim_ncpus,
+    [LIM_UI_MAXMEM] = lim_maxmem,
+    [LIM_UI_MAXSWP] = lim_maxswp,
+    [LIM_UI_SERVER] = lim_server,
+    [LIM_UI_RESOURCES] = lim_resources,
+    [LIM_UI_MAXTMP] = lim_maxtmp,
+    [LIM_UI_NPROCS] = lim_nprocs,
+    [LIM_UI_RUN_WINDOWS] = lim_run_windows,
+};
 
 static void
 print_o(struct hostInfo *hostInfo, int numHosts,
@@ -453,7 +513,7 @@ print_o(struct hostInfo *hostInfo, int numHosts,
     int needResources, i, j;
 
     unit = get_unit_for_limits();
-    needResources = fmt_output_field_requested(request, "RESOURCES");
+    needResources = request->selected[LIM_UI_RESOURCES];
     if (jsonflag && !records) exit(-1);
     if (!jsonflag && !noheader)
         fmt_output_print_header(stdout, request);
@@ -475,9 +535,7 @@ print_o(struct hostInfo *hostInfo, int numHosts,
         for (j = 0; j < request->num_columns; j++) {
             const char *fieldValue;
 
-            fieldValue = get_host_field_value(
-                &hostInfo[i], request->columns[j].field->name,
-                unit, resources ? resources : "-", value, sizeof(value));
+            fieldValue = lim_getters[request->columns[j].ui_index](&hostInfo[i], unit, resources ? resources : "-", value, sizeof(value));
             if (jsonflag) {
                 if (fmt_json_value(record, request, j, fieldValue) < 0) {
                     cJSON_Delete(records);
@@ -516,7 +574,7 @@ main(int argc, char **argv)
     int isClus;
     struct fmt_request formatRequest = {0};
     char fmtErrbuf[MAXLINELEN];
-    char *outputFields = NULL;
+    const struct output_schema *schema = NULL;
 
 
     _i18n_init ( I18N_CAT_MIN );
@@ -616,12 +674,7 @@ main(int argc, char **argv)
                 fprintf(stderr, "%s\n", fmtErrbuf);
                 exit(-1);
             }
-            outputFields = fmt_output_fields_dup(&formatRequest);
-            if (!outputFields) {
-                fmt_output_free(&formatRequest);
-                ls_perror("fmt_output_fields_dup");
-                exit(-1);
-            }
+            schema = &formatRequest.schema;
         }
 
 	        i=0;
@@ -660,10 +713,10 @@ main(int argc, char **argv)
         }
 
         if (i == 0) {
-            TIMEIT(0, (hostinfo = ls_gethostinfo_fields(resReq, &numhosts,
+            TIMEIT(0, (hostinfo = ls_gethostinfo_indexed(resReq, &numhosts,
                                                         NULL, 0, options,
-                                                        outputFields)),
-                   "ls_gethostinfo_fields");
+                                                        schema)),
+                   "ls_gethostinfo_indexed");
             if (hostinfo == NULL) {
                 if (oflag && lserrno == LSE_PROTOC_LIM) {
                     fprintf(stderr, "Server version does not support custom output.\n");
@@ -675,10 +728,10 @@ main(int argc, char **argv)
                 exit(-1);
             }
         } else {
-	    TIMEIT(0, (hostinfo = ls_gethostinfo_fields(resReq, &numhosts,
+	    TIMEIT(0, (hostinfo = ls_gethostinfo_indexed(resReq, &numhosts,
                                                         namebufs, i, 0,
-                                                        outputFields)),
-                   "ls_gethostinfo_fields");
+                                                        schema)),
+                   "ls_gethostinfo_indexed");
 	    if (hostinfo == NULL) {
 	        if (oflag && lserrno == LSE_PROTOC_LIM) {
 	            fprintf(stderr, "Server version does not support custom output.\n");
@@ -697,8 +750,6 @@ main(int argc, char **argv)
         namebufs = NULL;
 
         if (oflag) {
-            free(outputFields);
-            outputFields = NULL;
             print_o(hostinfo, numhosts, &formatRequest, noheader);
             fmt_output_free(&formatRequest);
             _i18n_end ( ls_catd );

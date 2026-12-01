@@ -17,6 +17,7 @@
  */
 
 #include <unistd.h>
+#include "../../lsf/intlib/outfields.h"
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <string.h>
@@ -34,6 +35,17 @@ struct queueInfoEnt *
 lsb_queueinfo_fields(char **queues, int *numQueues, char *hosts, char *users,
                      int options, const char *outputFields)
 {
+    struct output_schema schema;
+
+    fmt_named_schema(outputFields, output_queue_fields, OUTPUT_QUEUE_FIELDS_COUNT, &schema);
+    return lsb_queueinfo_indexed(queues, numQueues, hosts, users, options,
+        outputFields && *outputFields ? &schema : NULL);
+}
+
+struct queueInfoEnt *
+lsb_queueinfo_indexed(char **queues, int *numQueues, char *hosts, char *users,
+                     int options, const struct output_schema *schema)
+{
     mbdReqType mbdReqtype;
     int useOutput;
     struct infoReq queueInfoReq = {0};
@@ -44,7 +56,6 @@ lsb_queueinfo_fields(char **queues, int *numQueues, char *hosts, char *users,
     char *request_buf;
     char *reply_buf;
     int cc, i;
-    size_t outputFieldsLength;
     size_t requestSize;
     static __thread struct LSFHeader hdr;
     char *clusterName = NULL;
@@ -133,17 +144,17 @@ lsb_queueinfo_fields(char **queues, int *numQueues, char *hosts, char *users,
             clusterName = hosts;
     }
     queueInfoReq.resReq = "";
-    queueInfoReq.outputFields = (char *)(outputFields ? outputFields : "");
+    if (schema)
+        queueInfoReq.schema = *schema;
 
     
 
     
 
-    useOutput = outputFields && outputFields[0];
-    outputFieldsLength = strlen(queueInfoReq.outputFields);
+    useOutput = schema != NULL;
     requestSize = sizeof(struct infoReq)
                   + (size_t)cc * (MAXHOSTNAMELEN + 1)
-                  + outputFieldsLength + strlen(queueInfoReq.resReq) + 116;
+                  + strlen(queueInfoReq.resReq) + 116;
     if (requestSize > UINT_MAX
         || (request_buf = malloc(requestSize)) == NULL) {
         free(queueInfoReq.names);

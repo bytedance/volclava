@@ -104,6 +104,14 @@ extern int Q2Str(char *, char *);
 extern int authTicketTokens_(struct lsfAuth *, char *);
     
 extern char *getNextValue0(char **line, char, char);
+struct output_schema;
+struct jobInfoHead *lsb_openjobinfo_a_indexed(LS_LONG_INT, char *, char *,
+    char *, char *, int, const struct output_schema *);
+struct hostInfoEnt *lsb_hostinfo_ex_indexed(char **, int *, char *, int,
+    const struct output_schema *);
+struct queueInfoEnt *lsb_queueinfo_indexed(char **, int *, char *, char *, int,
+    const struct output_schema *);
+
 extern int readNextPacket(char **, int, struct LSFHeader *, int);
 extern void closeSession(int);
 extern void upperStr(char *, char *);

@@ -17,6 +17,7 @@
  */
 
 #include <unistd.h>
+#include "../../lsf/intlib/outfields.h"
 #include <sys/types.h>
 #include <netdb.h>
 #include <string.h>
@@ -43,6 +44,17 @@ struct hostInfoEnt *
 lsb_hostinfo_ex_fields(char **hosts, int *numHosts, char *resReq, int options,
                        const char *outputFields)
 {
+    struct output_schema schema;
+
+    fmt_named_schema(outputFields, output_host_fields, OUTPUT_HOST_FIELDS_COUNT, &schema);
+    return lsb_hostinfo_ex_indexed(hosts, numHosts, resReq, options,
+        outputFields && *outputFields ? &schema : NULL);
+}
+
+struct hostInfoEnt *
+lsb_hostinfo_ex_indexed(char **hosts, int *numHosts, char *resReq, int options,
+                       const struct output_schema *schema)
+{
     mbdReqType mbdReqtype;
     int useOutput;
     XDR xdrs;
@@ -50,7 +62,6 @@ lsb_hostinfo_ex_fields(char **hosts, int *numHosts, char *resReq, int options,
     char *request_buf;
     char *reply_buf;
     int cc, i, numReq = -1;
-    size_t outputFieldsLength;
     size_t requestSize;
     char *clusterName =NULL;
     struct infoReq hostInfoReq = {0};
@@ -139,13 +150,13 @@ lsb_hostinfo_ex_fields(char **hosts, int *numHosts, char *resReq, int options,
     } else
 	  hostInfoReq.resReq = "";
 
-    hostInfoReq.outputFields = (char *)(outputFields ? outputFields : "");
+    if (schema)
+        hostInfoReq.schema = *schema;
 
-    useOutput = outputFields && outputFields[0];
-    outputFieldsLength = strlen(hostInfoReq.outputFields);
+    useOutput = schema != NULL;
     requestSize = sizeof(struct infoReq)
                   + (size_t)cc * (MAXHOSTNAMELEN + 1)
-                  + outputFieldsLength + strlen(hostInfoReq.resReq) + 116;
+                  + strlen(hostInfoReq.resReq) + 116;
     if (requestSize > UINT_MAX
         || (request_buf = malloc(requestSize)) == NULL) {
         free(hostInfoReq.names);

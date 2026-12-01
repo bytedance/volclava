@@ -110,8 +110,11 @@ extern bool_t xdr_jobInfoEnt(XDR *,
 extern bool_t xdr_jobInfoReq(XDR *,
                              struct jobInfoReq *,
                              struct LSFHeader *);
-extern bool_t xdr_jobOutputReply(XDR *, struct jobOutputReply *,
-                                 struct LSFHeader *);
+extern bool_t xdr_jobOutputHead(XDR *, struct jobOutputHead *, struct LSFHeader *);
+extern bool_t xdr_jobOutputRow(XDR *, struct jobInfoEnt *, const struct output_schema *);
+extern bool_t xdr_jobOutputId(XDR *, LS_LONG_INT *);
+extern bool_t xdr_jobArrayInfo(XDR *, int *, int *);
+extern bool_t xdr_outputPids(XDR *, struct jRusage *);
 
 extern bool_t xdr_jobPeekReq(XDR *, 
 			     struct jobPeekReq *, 

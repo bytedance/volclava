@@ -140,7 +140,7 @@ main (int argc, char **argv)
     struct queueInfoEnt *queueInfo;
     char *qHost = NULL;
     char *qUser = NULL;
-    char *outputFields = NULL;
+    const struct output_schema *schema = NULL;
     struct fmt_request formatRequest = {0};
 
     _i18n_init ( I18N_CAT_MIN );
@@ -160,28 +160,16 @@ main (int argc, char **argv)
     }
 
     if (format == O_FORMAT) {
-        int needed;
-
         if (parseJobOutputFormat(fieldName, &formatRequest) < 0)
             exit(-1);
         normalizeCpu = cpuFactor > 0
-                       && fmt_output_field_requested(&formatRequest, "CPU_USED");
-        needed = fmt_output_fields_string(&formatRequest, NULL, 0);
-        outputFields = needed > 0 ? malloc((size_t)needed +
-            (normalizeCpu ? sizeof(" STAT EXEC_HOST HOST_SPEC") : 0)) : NULL;
-        if (!outputFields) {
-            fmt_output_free(&formatRequest);
-            perror("job output fields");
-            exit(-1);
-        }
-        fmt_output_fields_string(&formatRequest, outputFields, needed);
+                       && formatRequest.selected[JOB_UI_CPU_USED];
         if (normalizeCpu) {
-            if (!fmt_output_field_requested(&formatRequest, "STAT"))
-                strcat(outputFields, " STAT");
-            if (!fmt_output_field_requested(&formatRequest, "EXEC_HOST"))
-                strcat(outputFields, " EXEC_HOST");
-            strcat(outputFields, " HOST_SPEC");
+            output_add(&formatRequest.schema, JOB_OUTPUT_STAT);
+            output_add(&formatRequest.schema, JOB_OUTPUT_EXEC_HOST);
+            output_add(&formatRequest.schema, JOB_OUTPUT_HOST_SPEC);
         }
+        schema = &formatRequest.schema;
     }
 
     if ((format == LONG_FORMAT || format == UF_FORMAT) && (options & PEND_JOB))
@@ -218,16 +206,14 @@ main (int argc, char **argv)
         exit(-1);
     }
 
-    TIMEIT(0, (jInfoH = lsb_openjobinfo_a_fields(jobId,
+    TIMEIT(0, (jInfoH = lsb_openjobinfo_a_indexed(jobId,
                                                  jobName,
                                                  user,
                                                  queue,
                                                  host,
                                                  options,
-                                                 outputFields)),
-           "lsb_openjobinfo_a_fields");
-    free(outputFields);
-    outputFields = NULL;
+                                                 schema)),
+           "lsb_openjobinfo_a_indexed");
     if (jInfoH == NULL) {
         if (format == O_FORMAT && lsberrno == LSBE_PROTOCOL) {
             fprintf(stderr, "Server version does not support custom output.\n");
@@ -1040,10 +1026,10 @@ prepareJobOutputRecord(struct jobInfoEnt *job,
     record->job = job;
     record->submitInfo = &job->submit;
 
-    if (fmt_output_field_requested(request, "STAT"))
+    if (request->selected[JOB_UI_STAT])
         record->status = get_status(job);
 
-    if (fmt_output_field_requested(request, "USER")) {
+    if (request->selected[JOB_UI_USER]) {
         if (!job->user) {
             strcpy(record->osUserName, "-");
         } else if (getOSUserName_(job->user, record->osUserName,
@@ -1053,24 +1039,24 @@ prepareJobOutputRecord(struct jobInfoEnt *job,
         }
     }
 
-    if (fmt_output_field_requested(request, "SUBMIT_TIME")) {
+    if (request->selected[JOB_UI_SUBMIT_TIME]) {
         strcpy(record->submitTime,
                _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M,
                            &job->submitTime));
     }
 
-    if (fmt_output_field_requested(request, "EXEC_HOST"))
+    if (request->selected[JOB_UI_EXEC_HOST])
         record->execHost = makeExecHostString(job);
-    if (fmt_output_field_requested(request, "JOB_NAME"))
+    if (request->selected[JOB_UI_JOB_NAME])
         record->jobName = makeJobNameString(job);
-    if (fmt_output_field_requested(request, "PIDS"))
+    if (request->selected[JOB_UI_PIDS])
         record->pids = makePidsString(job);
 
-    if ((fmt_output_field_requested(request, "EXEC_HOST")
+    if ((request->selected[JOB_UI_EXEC_HOST]
          && !record->execHost)
-        || (fmt_output_field_requested(request, "JOB_NAME")
+        || (request->selected[JOB_UI_JOB_NAME]
             && !record->jobName)
-        || (fmt_output_field_requested(request, "PIDS")
+        || (request->selected[JOB_UI_PIDS]
             && !record->pids))
         return -1;
     return 0;
@@ -1086,89 +1072,189 @@ freeJobOutputRecord(struct jobOutputRecord *record)
 }
 
 static const char *
-getJobFieldValue(struct jobOutputRecord *record, const char *field,
-                 char *buf, size_t buflen)
+summaryMemory(int kb, char *buf, size_t buflen)
+{
+    if (kb <= 0)
+        return "-";
+    if (kb > 1024)
+        snprintf(buf, buflen, "%d Mbytes", kb / 1024);
+    else
+        snprintf(buf, buflen, "%d Kbytes", kb);
+    return buf;
+}
+
+static const char *
+job_jobid(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", LSB_ARRAY_JOBID(record->job->jobId));
+    return buf;
+}
+
+static const char *
+job_jobindex(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", LSB_ARRAY_IDX(record->job->jobId));
+    return buf;
+}
+
+static const char *
+job_user(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s", record->osUserName);
+    return buf;
+}
+
+static const char *
+job_stat(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s", record->status);
+    return buf;
+}
+
+static const char *
+job_queue(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s",
+             record->submitInfo->queue
+             ? record->submitInfo->queue : "-");
+    return buf;
+}
+
+static const char *
+job_from_host(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s",
+             record->job->fromHost ? record->job->fromHost : "-");
+    return buf;
+}
+
+static const char *
+job_exec_host(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    return record->execHost;
+}
+
+static const char *
+job_job_name(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    return record->jobName;
+}
+
+static const char *
+job_submit_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s", record->submitTime);
+    return buf;
+}
+
+static const char *
+job_proj_name(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s",
+             record->job->submit.projectName
+             ? record->job->submit.projectName : "-");
+    return buf;
+}
+
+static const char *
+job_cpu_used(struct jobOutputRecord *record, char *buf, size_t buflen)
 {
     struct jobInfoEnt *job = record->job;
-    float cpuTime = 0;
+    float cpuTime = job->cpuTime > 0 ? job->cpuTime :
+                    job->runRusage.utime + job->runRusage.stime;
+    snprintf(buf, buflen, "%s", Timer2String(cpuTime));
+    return buf;
+}
 
-    if (strcmp(field, "JOBID") == 0) {
-        snprintf(buf, buflen, "%d", LSB_ARRAY_JOBID(job->jobId));
-    } else if (strcmp(field, "JOBINDEX") == 0) {
-        snprintf(buf, buflen, "%d", LSB_ARRAY_IDX(job->jobId));
-    } else if (strcmp(field, "USER") == 0) {
-        snprintf(buf, buflen, "%s", record->osUserName);
-    } else if (strcmp(field, "STAT") == 0) {
-        snprintf(buf, buflen, "%s", record->status);
-    } else if (strcmp(field, "QUEUE") == 0) {
-        snprintf(buf, buflen, "%s",
-                 record->submitInfo->queue
-                 ? record->submitInfo->queue : "-");
-    } else if (strcmp(field, "FROM_HOST") == 0) {
-        snprintf(buf, buflen, "%s",
-                 job->fromHost ? job->fromHost : "-");
-    } else if (strcmp(field, "EXEC_HOST") == 0) {
-        return record->execHost;
-    } else if (strcmp(field, "JOB_NAME") == 0) {
-        return record->jobName;
-    } else if (strcmp(field, "SUBMIT_TIME") == 0) {
-        snprintf(buf, buflen, "%s", record->submitTime);
-    } else if (strcmp(field, "PROJ_NAME") == 0) {
-        snprintf(buf, buflen, "%s",
-                 job->submit.projectName
-                 ? job->submit.projectName : "-");
-    } else if (strcmp(field, "CPU_USED") == 0) {
-        if (job->cpuTime > 0)
-            cpuTime = job->cpuTime;
-        else
-            cpuTime = job->runRusage.utime + job->runRusage.stime;
-        snprintf(buf, buflen, "%s", Timer2String(cpuTime));
-    } else if (strcmp(field, "MEM") == 0) {
-        /* Preserve upstream convention: runtime resource usage reports 0
-         * when unstarted or unavailable, whereas summary metrics
-         * (MAX_MEM/AVG_MEM) report '-'. */
-        snprintf(buf, buflen, "%d",
-                 ((job->runRusage.mem > 0) ? job->runRusage.mem : 0));
-    } else if (strcmp(field, "MAX_MEM") == 0
-               || strcmp(field, "AVG_MEM") == 0) {
-        int memory = strcmp(field, "MAX_MEM") == 0
-                     ? job->maxMem : job->avgMem;
+static const char *
+job_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    int mem = record->job->runRusage.mem;
+    snprintf(buf, buflen, "%d", mem > 0 ? mem : 0);
+    return buf;
+}
 
-        if (memory <= 0)
-            snprintf(buf, buflen, "-");
-        else if (memory > 1024)
-            snprintf(buf, buflen, "%d Mbytes", memory / 1024);
-        else
-            snprintf(buf, buflen, "%d Kbytes", memory);
-    } else if (strcmp(field, "SWAP") == 0) {
-        snprintf(buf, buflen, "%d",
-                 ((job->runRusage.swap > 0) ? job->runRusage.swap : 0));
-    } else if (strcmp(field, "PIDS") == 0) {
-        return record->pids;
-    } else if (strcmp(field, "START_TIME") == 0) {
-        if (job->startTime == 0)
-            snprintf(buf, buflen, "-");
-        else
-            snprintf(buf, buflen, "%s", Time2String(job->startTime));
-    } else if (strcmp(field, "FINISH_TIME") == 0) {
-        if (job->endTime == 0)
-            snprintf(buf, buflen, "-");
-        else
-            snprintf(buf, buflen, "%s", Time2String(job->endTime));
-    } else if (strcmp(field, "EXIT_CODE") == 0) {
-        if (IS_FINISH(job->status)) {
-            LS_WAIT_T wStatus;
-            LS_STATUS(wStatus) = job->exitStatus;
-            /* Keep upstream semantics pending a separate signal-exit decision. */
-            snprintf(buf, buflen, "%d", WEXITSTATUS(wStatus));
-        } else {
-            snprintf(buf, buflen, "-");
-        }
+static const char *
+job_max_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    return summaryMemory(record->job->maxMem, buf, buflen);
+}
+
+static const char *
+job_swap(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    int swap = record->job->runRusage.swap;
+    snprintf(buf, buflen, "%d", swap > 0 ? swap : 0);
+    return buf;
+}
+
+static const char *
+job_pids(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    return record->pids;
+}
+
+static const char *
+job_start_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    if (record->job->startTime == 0)
+        snprintf(buf, buflen, "-");
+    else
+        snprintf(buf, buflen, "%s", Time2String(record->job->startTime));
+    return buf;
+}
+
+static const char *
+job_finish_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    if (record->job->endTime == 0)
+        snprintf(buf, buflen, "-");
+    else
+        snprintf(buf, buflen, "%s", Time2String(record->job->endTime));
+    return buf;
+}
+
+static const char *
+job_exit_code(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    if (IS_FINISH(record->job->status)) {
+        LS_WAIT_T wStatus;
+        LS_STATUS(wStatus) = record->job->exitStatus;
+        /* Keep upstream semantics pending a separate signal-exit decision. */
+        snprintf(buf, buflen, "%d", WEXITSTATUS(wStatus));
     } else {
         snprintf(buf, buflen, "-");
     }
     return buf;
 }
+
+static const char *
+job_avg_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+{
+    return summaryMemory(record->job->avgMem, buf, buflen);
+}
+
+static const char *(*const job_getters[OUTPUT_JOB_FIELDS_COUNT])(struct jobOutputRecord *record, char *buf, size_t buflen) = {
+    [JOB_UI_JOBID] = job_jobid,
+    [JOB_UI_JOBINDEX] = job_jobindex,
+    [JOB_UI_USER] = job_user,
+    [JOB_UI_STAT] = job_stat,
+    [JOB_UI_QUEUE] = job_queue,
+    [JOB_UI_FROM_HOST] = job_from_host,
+    [JOB_UI_EXEC_HOST] = job_exec_host,
+    [JOB_UI_JOB_NAME] = job_job_name,
+    [JOB_UI_SUBMIT_TIME] = job_submit_time,
+    [JOB_UI_PROJ_NAME] = job_proj_name,
+    [JOB_UI_CPU_USED] = job_cpu_used,
+    [JOB_UI_MEM] = job_mem,
+    [JOB_UI_MAX_MEM] = job_max_mem,
+    [JOB_UI_SWAP] = job_swap,
+    [JOB_UI_PIDS] = job_pids,
+    [JOB_UI_START_TIME] = job_start_time,
+    [JOB_UI_FINISH_TIME] = job_finish_time,
+    [JOB_UI_EXIT_CODE] = job_exit_code,
+    [JOB_UI_AVG_MEM] = job_avg_mem,
+};
 
 static int
 parseJobOutputFormat(char *fieldName, struct fmt_request *request)
@@ -1210,8 +1296,7 @@ displayO(struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
     }
 
     for (i = 0; i < request->num_columns; i++) {
-        const char *fieldValue = getJobFieldValue(&record,
-            request->columns[i].field->name, value, sizeof(value));
+        const char *fieldValue = job_getters[request->columns[i].ui_index](&record, value, sizeof(value));
         fmt_output_print_value(stdout, request, i, fieldValue);
     }
     fmt_output_print_eol(stdout);
@@ -1241,10 +1326,9 @@ cJSON
 
     if (!jobItem) { freeJobOutputRecord(&record); exit(-1); }
     for (i = 0; i < request->num_columns; i++) {
-        const char *fieldValue = getJobFieldValue(&record,
-            request->columns[i].field->name, value, sizeof(value));
+        const char *fieldValue = job_getters[request->columns[i].ui_index](&record, value, sizeof(value));
         /* Upstream JSON uses an empty execution host for pending jobs. */
-        if (strcmp(request->columns[i].field->name, "EXEC_HOST") == 0 &&
+        if (request->columns[i].ui_index == JOB_UI_EXEC_HOST &&
             IS_PEND(job->status))
             fieldValue = "";
         if (fmt_json_value(jobItem, request, i, fieldValue) < 0) {

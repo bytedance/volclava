@@ -20,6 +20,7 @@
  */
 
 #include "cmd.h"
+#include "../lib/lsb.h"
 #include "../../lsf/intlib/outputopts.h"
 #include "../../lsf/intlib/outfields.h"
 
@@ -95,7 +96,7 @@ main(int argc, char **argv)
     char *fieldName = NULL;
     struct fmt_request formatRequest = {0};
     char fmtErrbuf[MAXLINELEN];
-    char *outputFields = NULL;
+    const struct output_schema *schema = NULL;
 
     numQueues = 0;
 
@@ -164,12 +165,7 @@ main(int argc, char **argv)
             fprintf(stderr, "%s\n", fmtErrbuf);
             exit(-1);
         }
-        outputFields = fmt_output_fields_dup(&formatRequest);
-        if (!outputFields) {
-            fmt_output_free(&formatRequest);
-            lsb_perror("fmt_output_fields_dup");
-            exit(-1);
-        }
+        schema = &formatRequest.schema;
     }
 
     numQueues = getNames(argc,
@@ -183,15 +179,13 @@ main(int argc, char **argv)
     else
         queues = NULL;
 
-    TIMEIT(0, (queueInfo = lsb_queueinfo_fields(queues,
+    TIMEIT(0, (queueInfo = lsb_queueinfo_indexed(queues,
                                                 &numQueues,
                                                 host,
                                                 user,
                                                 0,
-                                                outputFields)),
-           "lsb_queueinfo_fields");
-    free(outputFields);
-    outputFields = NULL;
+                                                schema)),
+           "lsb_queueinfo_indexed");
     if (!queueInfo) {
         if (oflag && lsberrno == LSBE_PROTOCOL) {
             fprintf(stderr, "Server version does not support custom output.\n");
@@ -283,91 +277,106 @@ formatFloatLimit(float value, char *buf, size_t buflen)
 }
 
 static const char *
-getQueueFieldValue(struct queueInfoEnt *queue, const char *field,
-                   char *buf, size_t buflen)
+queue_string(void *value, char *buf, size_t buflen)
 {
-    if (strcmp(field, "QUEUE_NAME") == 0) {
-        return stringOrDash(queue->queue);
-    } else if (strcmp(field, "DESCRIPTION") == 0) {
-        return stringOrDash(queue->description);
-    } else if (strcmp(field, "PRIORITY") == 0) {
-        snprintf(buf, buflen, "%d", queue->priority);
-    } else if (strcmp(field, "STATUS") == 0) {
-        formatQueueStatus(queue, buf, buflen);
-    } else if (strcmp(field, "MAX") == 0) {
-        formatIntLimit(queue->maxJobs, TRUE, buf, buflen);
-    } else if (strcmp(field, "JL_U") == 0) {
-        formatIntLimit(queue->userJobLimit, TRUE, buf, buflen);
-    } else if (strcmp(field, "JL_P") == 0) {
-        formatFloatLimit(queue->procJobLimit, buf, buflen);
-    } else if (strcmp(field, "JL_H") == 0) {
-        formatIntLimit(queue->hostJobLimit, TRUE, buf, buflen);
-    } else if (strcmp(field, "NJOBS") == 0) {
-        snprintf(buf, buflen, "%d", queue->numJobs);
-    } else if (strcmp(field, "PEND") == 0) {
-        snprintf(buf, buflen, "%d", queue->numPEND);
-    } else if (strcmp(field, "RUN") == 0) {
-        snprintf(buf, buflen, "%d", queue->numRUN);
-    } else if (strcmp(field, "SUSP") == 0) {
-        snprintf(buf, buflen, "%d", queue->numSSUSP + queue->numUSUSP);
-    } else if (strcmp(field, "RSV") == 0) {
-        snprintf(buf, buflen, "%d", queue->numRESERVE);
-    } else if (strcmp(field, "USUSP") == 0) {
-        snprintf(buf, buflen, "%d", queue->numUSUSP);
-    } else if (strcmp(field, "SSUSP") == 0) {
-        snprintf(buf, buflen, "%d", queue->numSSUSP);
-    } else if (strcmp(field, "NICE") == 0) {
-        snprintf(buf, buflen, "%d", queue->nice);
-    } else if (strcmp(field, "HOSTS") == 0) {
-        return stringOrDash(queue->hostList);
-    } else if (strcmp(field, "RES_REQ") == 0) {
-        return stringOrDash(queue->resReq);
-    } else if (strcmp(field, "MAX_CORELIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_CORE], TRUE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_CPULIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_CPU], TRUE,
-                       buf, buflen);
-    } else if (strcmp(field, "DEFAULT_CPULIMIT") == 0) {
-        formatIntLimit(queue->defLimits[LSF_RLIMIT_CPU], TRUE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_DATALIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_DATA], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "DEFAULT_DATALIMIT") == 0) {
-        formatIntLimit(queue->defLimits[LSF_RLIMIT_DATA], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_FILELIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_FSIZE], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_MEMLIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_RSS], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "DEFAULT_MEMLIMIT") == 0) {
-        formatIntLimit(queue->defLimits[LSF_RLIMIT_RSS], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_PROCESSLIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_PROCESS], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "DEFAULT_PROCESSLIMIT") == 0) {
-        formatIntLimit(queue->defLimits[LSF_RLIMIT_PROCESS],
-                       FALSE, buf, buflen);
-    } else if (strcmp(field, "MAX_STACKLIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_STACK], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_SWAPLIMIT") == 0) {
-        formatIntLimit(queue->rLimits[LSF_RLIMIT_SWAP], FALSE,
-                       buf, buflen);
-    } else if (strcmp(field, "MAX_TASKLIMIT") == 0) {
-        formatIntLimit(queue->procLimit, FALSE, buf, buflen);
-    } else if (strcmp(field, "MIN_TASKLIMIT") == 0) {
-        formatIntLimit(queue->minProcLimit, FALSE, buf, buflen);
-    } else if (strcmp(field, "DEFAULT_TASKLIMIT") == 0) {
-        formatIntLimit(queue->defProcLimit, FALSE, buf, buflen);
-    } else {
-        snprintf(buf, buflen, "-");
-    }
+    return stringOrDash(*(char **)value);
+}
+
+static const char *
+queue_integer(void *value, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", *(int *)value);
     return buf;
+}
+
+static const char *
+queue_status(void *value, char *buf, size_t buflen)
+{
+    struct queueInfoEnt *queue = value;
+    formatQueueStatus(queue, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_nonnegative_limit(void *value, char *buf, size_t buflen)
+{
+    formatIntLimit(*(int *)value, TRUE, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_float_limit(void *value, char *buf, size_t buflen)
+{
+    formatFloatLimit(*(float *)value, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_susp(void *value, char *buf, size_t buflen)
+{
+    struct queueInfoEnt *queue = value;
+    snprintf(buf, buflen, "%d", queue->numSSUSP + queue->numUSUSP);
+    return buf;
+}
+
+static const char *
+queue_short(void *value, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", *(short *)value);
+    return buf;
+}
+
+static const char *
+queue_limit(void *value, char *buf, size_t buflen)
+{
+    formatIntLimit(*(int *)value, FALSE, buf, buflen);
+    return buf;
+}
+
+static const struct {
+    size_t offset;
+    const char *(*get)(void *, char *, size_t);
+} queue_getters[OUTPUT_QUEUE_FIELDS_COUNT] = {
+    [QUEUE_UI_QUEUE_NAME] = {offsetof(struct queueInfoEnt, queue), queue_string},
+    [QUEUE_UI_DESCRIPTION] = {offsetof(struct queueInfoEnt, description), queue_string},
+    [QUEUE_UI_PRIORITY] = {offsetof(struct queueInfoEnt, priority), queue_integer},
+    [QUEUE_UI_STATUS] = {0, queue_status},
+    [QUEUE_UI_MAX] = {offsetof(struct queueInfoEnt, maxJobs), queue_nonnegative_limit},
+    [QUEUE_UI_JL_U] = {offsetof(struct queueInfoEnt, userJobLimit), queue_nonnegative_limit},
+    [QUEUE_UI_JL_P] = {offsetof(struct queueInfoEnt, procJobLimit), queue_float_limit},
+    [QUEUE_UI_JL_H] = {offsetof(struct queueInfoEnt, hostJobLimit), queue_nonnegative_limit},
+    [QUEUE_UI_NJOBS] = {offsetof(struct queueInfoEnt, numJobs), queue_integer},
+    [QUEUE_UI_PEND] = {offsetof(struct queueInfoEnt, numPEND), queue_integer},
+    [QUEUE_UI_RUN] = {offsetof(struct queueInfoEnt, numRUN), queue_integer},
+    [QUEUE_UI_SUSP] = {0, queue_susp},
+    [QUEUE_UI_RSV] = {offsetof(struct queueInfoEnt, numRESERVE), queue_integer},
+    [QUEUE_UI_USUSP] = {offsetof(struct queueInfoEnt, numUSUSP), queue_integer},
+    [QUEUE_UI_SSUSP] = {offsetof(struct queueInfoEnt, numSSUSP), queue_integer},
+    [QUEUE_UI_NICE] = {offsetof(struct queueInfoEnt, nice), queue_short},
+    [QUEUE_UI_HOSTS] = {offsetof(struct queueInfoEnt, hostList), queue_string},
+    [QUEUE_UI_RES_REQ] = {offsetof(struct queueInfoEnt, resReq), queue_string},
+    [QUEUE_UI_MAX_CORELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CORE]), queue_nonnegative_limit},
+    [QUEUE_UI_MAX_CPULIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CPU]), queue_nonnegative_limit},
+    [QUEUE_UI_DEFAULT_CPULIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_CPU]), queue_nonnegative_limit},
+    [QUEUE_UI_MAX_DATALIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_DATA]), queue_limit},
+    [QUEUE_UI_DEFAULT_DATALIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_DATA]), queue_limit},
+    [QUEUE_UI_MAX_FILELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_FSIZE]), queue_limit},
+    [QUEUE_UI_MAX_MEMLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_RSS]), queue_limit},
+    [QUEUE_UI_DEFAULT_MEMLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_RSS]), queue_limit},
+    [QUEUE_UI_MAX_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_PROCESS]), queue_limit},
+    [QUEUE_UI_DEFAULT_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_PROCESS]), queue_limit},
+    [QUEUE_UI_MAX_STACKLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_STACK]), queue_limit},
+    [QUEUE_UI_MAX_SWAPLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_SWAP]), queue_limit},
+    [QUEUE_UI_MAX_TASKLIMIT] = {offsetof(struct queueInfoEnt, procLimit), queue_limit},
+    [QUEUE_UI_MIN_TASKLIMIT] = {offsetof(struct queueInfoEnt, minProcLimit), queue_limit},
+    [QUEUE_UI_DEFAULT_TASKLIMIT] = {offsetof(struct queueInfoEnt, defProcLimit), queue_limit},
+};
+
+static const char *
+queueFieldValue(struct queueInfoEnt *queue, int index, char *buf, size_t buflen)
+{
+    return queue_getters[index].get((char *)queue + queue_getters[index].offset,
+                                    buf, buflen);
 }
 
 static void
@@ -391,9 +400,8 @@ prtQueuesO(int numQueues, struct queueInfoEnt *queueInfo,
         for (j = 0; j < request->num_columns; j++) {
             const char *fieldValue;
 
-            fieldValue = getQueueFieldValue(
-                &queueInfo[i], request->columns[j].field->name,
-                value, sizeof(value));
+            fieldValue = queueFieldValue(&queueInfo[i], request->columns[j].ui_index,
+                                         value, sizeof(value));
             if (jsonflag) {
                 if (fmt_json_value(record, request, j, fieldValue) < 0) {
                     cJSON_Delete(records);

@@ -20,12 +20,12 @@
  */
 
 #include <unistd.h>
+#include "../../lsf/intlib/outfields.h"
 #include <time.h>
 #include <netdb.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lsb.h"
-#include "../../lsf/intlib/fmtout.h"
 
 extern int errno;
 
@@ -33,10 +33,10 @@ extern int errno;
 extern void copyJUsage(struct jRusage *to, struct jRusage *from);
 extern int _lsb_recvtimeout;
 
-static int mbdSock = -1;
+static __thread int mbdSock = -1;
 static __thread int compactJobOutput = FALSE;
-static __thread struct jobOutputReply compactReply;
-static __thread unsigned int requiredJobFields;
+static __thread struct jobInfoEnt compactJob;
+static __thread struct output_schema sessionSchema;
 static __thread int jobInfoRemaining;
 
 static void
@@ -48,80 +48,61 @@ updateJobInfoRemaining(int *more)
         *more = jobInfoRemaining;
 }
 
+static void
+freeCompactJob(void)
+{
+    XDR xdrs = {0};
+    xdrs.x_op = XDR_FREE;
+    xdr_jobOutputRow(&xdrs, &compactJob, &sessionSchema);
+    memset(&compactJob, 0, sizeof(compactJob));
+}
+
 static struct jobInfoEnt *
 readCompactJobOutput(char *buffer, struct LSFHeader *hdr, int *more)
 {
-    static __thread struct jobInfoEnt jobInfo;
     static char empty[] = "";
     XDR xdrs;
 
-    xdr_lsffree(xdr_jobOutputReply, (char *)&compactReply, hdr);
-    memset(&compactReply, 0, sizeof(compactReply));
+    freeCompactJob();
     xdrmem_create(&xdrs, buffer, XDR_DECODE_SIZE_(hdr->length), XDR_DECODE);
-    if (!xdr_jobOutputReply(&xdrs, &compactReply, hdr)) {
+    if (!xdr_jobOutputRow(&xdrs, &compactJob, &sessionSchema) ||
+        XDR_GETPOS(&xdrs) != hdr->length) {
         xdr_destroy(&xdrs);
-        xdr_lsffree(xdr_jobOutputReply, (char *)&compactReply, hdr);
-        memset(&compactReply, 0, sizeof(compactReply));
         lsberrno = LSBE_XDR;
         return NULL;
     }
     xdr_destroy(&xdrs);
 
-    if ((compactReply.fields & requiredJobFields) != requiredJobFields) {
-        lsberrno = LSBE_PROTOCOL;
-        return NULL;
-    }
-
-    memset(&jobInfo, 0, sizeof(jobInfo));
-    jobInfo.jobId = compactReply.jobId;
-    jobInfo.user = compactReply.userName ? compactReply.userName : empty;
-    jobInfo.status = compactReply.status;
-    jobInfo.reasons = compactReply.reasons;
-    jobInfo.submit.queue = compactReply.queue ? compactReply.queue : empty;
-    jobInfo.fromHost = compactReply.fromHost ? compactReply.fromHost : empty;
-    jobInfo.numExHosts = compactReply.numExHosts;
-    jobInfo.exHosts = compactReply.exHosts;
-    jobInfo.submit.jobName = compactReply.jobName
-                              ? compactReply.jobName : empty;
-    jobInfo.submitTime = compactReply.submitTime;
-    jobInfo.submit.projectName = compactReply.projectName
-                                  ? compactReply.projectName : empty;
-    jobInfo.cpuTime = compactReply.cpuTime;
-    jobInfo.maxMem = compactReply.maxMem;
-    jobInfo.avgMem = compactReply.avgMem;
-    jobInfo.runRusage.mem = compactReply.mem;
-    jobInfo.runRusage.swap = compactReply.swap;
-    jobInfo.runRusage.npids = compactReply.npids;
-    jobInfo.runRusage.pidInfo = compactReply.pidInfo;
-    jobInfo.startTime = compactReply.startTime;
-    jobInfo.endTime = compactReply.endTime;
-    jobInfo.exitStatus = compactReply.exitStatus;
-
-    jobInfo.submit.command = empty;
-    jobInfo.submit.resReq = empty;
-    jobInfo.submit.inFile = empty;
-    jobInfo.submit.outFile = empty;
-    jobInfo.submit.errFile = empty;
-    jobInfo.submit.hostSpec = compactReply.hostSpec ? compactReply.hostSpec : empty;
-    jobInfo.submit.chkpntDir = empty;
-    jobInfo.submit.dependCond = empty;
-    jobInfo.submit.preExecCmd = empty;
-    jobInfo.submit.postExecCmd = empty;
-    jobInfo.submit.mailUser = empty;
-    jobInfo.submit.loginShell = empty;
-    jobInfo.cwd = empty;
-    jobInfo.subHomeDir = empty;
-    jobInfo.execHome = empty;
-    jobInfo.execCwd = empty;
-    jobInfo.execUsername = empty;
-    jobInfo.parentGroup = empty;
-    jobInfo.jName = empty;
-    jobInfo.chargedSAAP = empty;
-    jobInfo.mergedResReq = empty;
-    jobInfo.effeResReq = empty;
+    if (!compactJob.user) compactJob.user = empty;
+    if (!compactJob.submit.queue) compactJob.submit.queue = empty;
+    if (!compactJob.fromHost) compactJob.fromHost = empty;
+    if (!compactJob.submit.jobName) compactJob.submit.jobName = empty;
+    if (!compactJob.submit.projectName) compactJob.submit.projectName = empty;
+    if (!compactJob.submit.hostSpec) compactJob.submit.hostSpec = empty;
+    compactJob.submit.command = empty;
+    compactJob.submit.resReq = empty;
+    compactJob.submit.inFile = empty;
+    compactJob.submit.outFile = empty;
+    compactJob.submit.errFile = empty;
+    compactJob.submit.chkpntDir = empty;
+    compactJob.submit.dependCond = empty;
+    compactJob.submit.preExecCmd = empty;
+    compactJob.submit.postExecCmd = empty;
+    compactJob.submit.mailUser = empty;
+    compactJob.submit.loginShell = empty;
+    compactJob.cwd = empty;
+    compactJob.subHomeDir = empty;
+    compactJob.execHome = empty;
+    compactJob.execCwd = empty;
+    compactJob.execUsername = empty;
+    compactJob.parentGroup = empty;
+    compactJob.jName = empty;
+    compactJob.chargedSAAP = empty;
+    compactJob.mergedResReq = empty;
+    compactJob.effeResReq = empty;
 
     updateJobInfoRemaining(more);
-    return &jobInfo;
+    return &compactJob;
 }
 
 int
@@ -151,19 +132,32 @@ lsb_openjobinfo_a_fields(LS_LONG_INT jobId, char *jobName, char *userName,
                          char *queueName, char *hostName, int options,
                          const char *outputFields)
 {
+    struct output_schema schema;
+
+    fmt_named_schema(outputFields, output_job_fields, OUTPUT_JOB_FIELDS_COUNT, &schema);
+    return lsb_openjobinfo_a_indexed(jobId, jobName, userName, queueName, hostName, options,
+        outputFields && *outputFields ? &schema : NULL);
+}
+
+struct jobInfoHead *
+lsb_openjobinfo_a_indexed(LS_LONG_INT jobId, char *jobName, char *userName,
+                         char *queueName, char *hostName, int options,
+                         const struct output_schema *schema)
+{
     static __thread int first = TRUE;
     static __thread struct jobInfoReq jobInfoReq;
     static __thread struct jobInfoHead jobInfoHead;
     mbdReqType mbdReqtype;
-    int useOutput;
     XDR xdrs, xdrs2;
     char *request_buf = NULL;
     char *reply_buf, *clusterName = NULL;
     int cc, aa;
-    size_t outputFieldsLength;
     size_t requestSize;
     struct LSFHeader hdr;
     char lsfUserName[MAXLINELEN];
+    struct jobOutputHead head = {&jobInfoHead, {0}};
+    if (compactJobOutput || mbdSock >= 0)
+        lsb_closejobinfo();
     jobInfoRemaining = 0;
     if (first) {
         if (   !(jobInfoReq.jobName  = (char *) malloc(MAX_CMD_DESC_LEN))
@@ -256,29 +250,26 @@ lsb_openjobinfo_a_fields(LS_LONG_INT jobId, char *jobName, char *userName,
 	return(NULL);
     }
     jobInfoReq.jobId = jobId;
-    jobInfoReq.outputFields = (char *)(outputFields ? outputFields : "");
+    if (schema) {
+        jobInfoReq.schema = *schema;
+        if (options & JGRP_ARRAY_INFO)
+            output_add(&jobInfoReq.schema, JOB_OUTPUT_ARRAY_INFO);
+    }
 
-    outputFieldsLength = strlen(jobInfoReq.outputFields);
-    requestSize = (size_t)MSGSIZE + outputFieldsLength + 8;
+    requestSize = (size_t)MSGSIZE + sizeof(struct output_schema);
     if (requestSize > UINT_MAX
         || (request_buf = malloc(requestSize)) == NULL) {
         lsberrno = LSBE_NO_MEM;
         return(NULL);
     }
 
-    compactJobOutput = outputFields && outputFields[0] != '\0'
-                       && !(options & JGRP_ARRAY_INFO);
-    requiredJobFields = fmt_fields_requested(outputFields, "HOST_SPEC")
-        ? JOB_OUTPUT_CPU_USED | JOB_OUTPUT_STAT | JOB_OUTPUT_EXEC_HOST | JOB_OUTPUT_HOST_SPEC : 0;
-    useOutput = outputFields && outputFields[0] != '\0';
-    mbdReqtype = useOutput ? BATCH_OUTPUT : BATCH_JOB_INFO;
+    compactJobOutput = schema != NULL;
+    mbdReqtype = compactJobOutput ? BATCH_OUTPUT : BATCH_JOB_INFO;
     xdrmem_create(&xdrs, request_buf, (u_int)requestSize, XDR_ENCODE);
 
     initLSFHeader_(&hdr);
     hdr.opCode = mbdReqtype;
-    hdr.reserved = useOutput ? (compactJobOutput ? OUTPUT_JOB : OUTPUT_JOB_GROUP) : 0;
-    if (hdr.reserved == OUTPUT_JOB_GROUP && requiredJobFields)
-        hdr.reserved = OUTPUT_JOB_GROUP_CPU;
+    hdr.reserved = compactJobOutput ? OUTPUT_JOB : 0;
     TIMEIT(1, (aa = xdr_encodeMsg(&xdrs,
                            (char *) &jobInfoReq, &hdr,
                            xdr_jobInfoReq, 0, NULL)), "xdr_encodeMsg");
@@ -305,16 +296,14 @@ lsb_openjobinfo_a_fields(LS_LONG_INT jobId, char *jobName, char *userName,
 
 
     lsberrno = hdr.opCode;
-    if (!compactJobOutput && requiredJobFields && lsberrno == LSBE_BAD_ARG)
-        lsberrno = LSBE_PROTOCOL;
-    if (useOutput && lsberrno == LSBE_PROTOCOL)
-        lsb_closejobinfo();
     if (lsberrno == LSBE_NO_ERROR) {
 
 
 	xdrmem_create(&xdrs2, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-	if (! xdr_jobInfoHead (&xdrs2, &jobInfoHead, &hdr) ||
+	if (!(compactJobOutput ? xdr_jobOutputHead(&xdrs2, &head, &hdr) :
+              xdr_jobInfoHead(&xdrs2, &jobInfoHead, &hdr)) ||
             jobInfoHead.numJobs < 0) {
+            lsb_closejobinfo();
 	    lsberrno = LSBE_XDR;
             xdr_destroy(&xdrs2);
 	    if (cc)
@@ -324,13 +313,29 @@ lsb_openjobinfo_a_fields(LS_LONG_INT jobId, char *jobName, char *userName,
 	xdr_destroy(&xdrs2);
 	if (cc)
 	    free(reply_buf);
+        if (compactJobOutput) {
+            int i;
+            if (!output_has(&head.schema, JOB_OUTPUT_USER) ||
+                !output_has(&head.schema, JOB_OUTPUT_PROJ_NAME))
+                goto badSchema;
+            for (i = 0; i < jobInfoReq.schema.count; i++)
+                if (!output_has(&head.schema, jobInfoReq.schema.index[i]))
+                    goto badSchema;
+            sessionSchema = head.schema;
+        }
         jobInfoRemaining = jobInfoHead.numJobs;
         return (&jobInfoHead);
     }
 
     if (cc)
 	free(reply_buf);
+    lsb_closejobinfo();
     return(NULL);
+
+badSchema:
+    lsb_closejobinfo();
+    lsberrno = LSBE_PROTOCOL;
+    return NULL;
 
 }
 
@@ -572,17 +577,13 @@ lsb_readjobinfo(int *more)
 void
 lsb_closejobinfo()
 {
-     struct LSFHeader hdr;
-
-     closeSession(mbdSock);
+     if (mbdSock >= 0)
+         closeSession(mbdSock);
      mbdSock = -1;
      jobInfoRemaining = 0;
-     if (compactJobOutput) {
-         memset(&hdr, 0, sizeof(hdr));
-         xdr_lsffree(xdr_jobOutputReply, (char *)&compactReply, &hdr);
-         memset(&compactReply, 0, sizeof(compactReply));
-         compactJobOutput = FALSE;
-     }
+     freeCompactJob();
+     sessionSchema.count = 0;
+     compactJobOutput = FALSE;
 }
 
 int
