@@ -1072,6 +1072,38 @@ freeJobOutputRecord(struct jobOutputRecord *record)
 }
 
 static const char *
+usageValue(double value, int precision, const char *unit, char *buf, size_t buflen)
+{
+    char number[64], *end;
+    snprintf(number, sizeof(number), "%.*f", precision, value);
+    if (precision) {
+        end = number + strlen(number);
+        while (end > number && end[-1] == '0')
+            end--;
+        if (end > number && end[-1] == '.')
+            end--;
+        *end = '\0';
+    }
+    snprintf(buf, buflen, "%s %s", number, unit);
+    return buf;
+}
+
+static const char *
+runtimeMemory(struct jobInfoEnt *job, int kb, char *buf, size_t buflen)
+{
+    static const char *const units[] = {"Kbytes", "Mbytes", "Gbytes", "Tbytes"};
+    double value = kb;
+    int unit = 0;
+    if (kb < 0 || (!kb && !job->jRusageUpdateTime && !job->startTime))
+        return "-";
+    while (value >= 1024 && unit < 3) {
+        value /= 1024;
+        unit++;
+    }
+    return usageValue(value, unit ? 2 : 0, units[unit], buf, buflen);
+}
+
+static const char *
 summaryMemory(int kb, char *buf, size_t buflen)
 {
     if (kb <= 0)
@@ -1159,19 +1191,18 @@ job_proj_name(struct jobOutputRecord *record, char *buf, size_t buflen)
 static const char *
 job_cpu_used(struct jobOutputRecord *record, char *buf, size_t buflen)
 {
-    struct jobInfoEnt *job = record->job;
-    float cpuTime = job->cpuTime > 0 ? job->cpuTime :
-                    job->runRusage.utime + job->runRusage.stime;
-    snprintf(buf, buflen, "%s", Timer2String(cpuTime));
-    return buf;
+    double cpu = record->job->cpuTime > 0 ? record->job->cpuTime :
+                 record->job->runRusage.utime + record->job->runRusage.stime;
+    if (!isfinite(cpu) || cpu < 0 ||
+        (!cpu && !record->job->jRusageUpdateTime && !record->job->startTime))
+        return "-";
+    return usageValue(cpu, 1, "second(s)", buf, buflen);
 }
 
 static const char *
 job_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
 {
-    int mem = record->job->runRusage.mem;
-    snprintf(buf, buflen, "%d", mem > 0 ? mem : 0);
-    return buf;
+    return runtimeMemory(record->job, record->job->runRusage.mem, buf, buflen);
 }
 
 static const char *
@@ -1183,9 +1214,7 @@ job_max_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
 static const char *
 job_swap(struct jobOutputRecord *record, char *buf, size_t buflen)
 {
-    int swap = record->job->runRusage.swap;
-    snprintf(buf, buflen, "%d", swap > 0 ? swap : 0);
-    return buf;
+    return runtimeMemory(record->job, record->job->runRusage.swap, buf, buflen);
 }
 
 static const char *

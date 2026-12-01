@@ -243,6 +243,14 @@ For finished jobs, EXIT_CODE retains the upstream extraction of the exit
 status; no shell-style signal conversion is applied.
 
 .IP
+CPU_USED reports seconds to one decimal place. MEM and SWAP report Kbytes,
+Mbytes, Gbytes, or Tbytes, changing units at each multiple of 1024 and
+showing up to two decimal places. Trailing fractional zeros are omitted.
+Before a job starts or reports usage, a missing value is displayed as a
+hyphen. A recorded zero is displayed as "0 second(s)" or "0 Kbytes".
+Text and JSON use the same values for these fields.
+
+.IP
 MAX_MEM and AVG_MEM report the maximum and sampled average memory usage
 shown in the MEMORY USAGE section of -l. Their recommended width is 15.
 Positive values greater than 1024 KB are displayed as integer Mbytes;
