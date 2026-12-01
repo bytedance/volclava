@@ -1347,6 +1347,7 @@ static const struct output_member job_members[JOB_WIRE_COUNT] = {
     [JOB_OUTPUT_AVG_MEM] = {offsetof(struct jobInfoEnt, avgMem), output_int},
     [JOB_OUTPUT_HOST_SPEC] = {offsetof(struct jobInfoEnt, submit.hostSpec), output_spec},
     [JOB_OUTPUT_ARRAY_INFO] = {0, output_array_info},
+    [JOB_OUTPUT_USAGE_TIME] = {offsetof(struct jobInfoEnt, jRusageUpdateTime), output_time},
 };
 
 bool_t

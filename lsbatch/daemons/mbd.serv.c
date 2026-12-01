@@ -1420,6 +1420,13 @@ encode_host_spec(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
+encode_usage_time(XDR *xdrs, struct job_output_source *src)
+{
+    time_t value = src->live ? src->live->jRusageUpdateTime : src->cached->jRusageUpdateTime;
+    return xdr_time_t(xdrs, &value);
+}
+
+static bool_t
 encode_array_info(XDR *xdrs, struct job_output_source *src)
 {
     if (src->cached)
@@ -1449,6 +1456,7 @@ static bool_t (*const job_encoders[JOB_WIRE_COUNT])(XDR *, struct job_output_sou
     [JOB_OUTPUT_MAX_MEM] = encode_max_mem,
     [JOB_OUTPUT_AVG_MEM] = encode_avg_mem,
     [JOB_OUTPUT_HOST_SPEC] = encode_host_spec,
+    [JOB_OUTPUT_USAGE_TIME] = encode_usage_time,
     [JOB_OUTPUT_ARRAY_INFO] = encode_array_info,
 };
 
