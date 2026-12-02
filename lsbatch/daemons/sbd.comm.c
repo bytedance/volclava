@@ -487,6 +487,17 @@ sbdSyslog(int level, char *msg)
 
 
     if ((sbdLogMask & LOG_MASK(level)) != 0) {
+        /*
+         * A child hands the line to sbatchd, which writes it with its own
+         * identity.  sbatchd itself has no parent left and must write it
+         * directly: sending to its own port would block the thread that has
+         * to serve that request.
+         */
+        if (getppid() == 1) {
+            ls_syslog(level, "%s", msg);
+            return;
+        }
+
         slog.logLevel = level;
         STRNCPY(slog.msg, msg, MAXLINELEN);
         msgSbd(-1, (char *) &slog, SBD_SYSLOG, xdr_jobSyslog);
