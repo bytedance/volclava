@@ -1865,6 +1865,11 @@ setManagers (struct clusterInfo clusterInfo)
 
     setgid(gid);
 
+    /* the daemon log belongs to this administrator, not to the root user
+     * that starts mbatchd; the daemons that switch euid for privileged work
+     * must still be able to write it */
+    ls_setlogowner((uid_t)managerId, gid);
+
 
     if (getenv("LSB_MANAGERID") == NULL) {
         sprintf (managerIdStr, "%d", managerId);
