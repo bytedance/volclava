@@ -759,6 +759,22 @@ struct hostEntryLog {
         }                                                       \
     }
 
+#define TIMEVAL_ZERO(total) {total=0.0}
+#define TIMEVAL_INC(level,total,val)                            \
+    {                                                           \
+        if (timinglevel > level) {                              \
+            total += val;                                       \
+        }                                                       \
+    }
+
+#define TIMEVAL_MSG(level, name, value, count, msg)            \
+    {                                                          \
+        if (timinglevel > level) {                             \
+            ls_syslog(LOG_INFO,"L%d %s rtime %.2f ms, count %d %s",level,name,value,count,msg);   \
+        }                                                     \
+    }
+
+
 #define LC_SCHED    0x00000001
 #define LC_EXEC     0x00000002
 #define LC_TRACE    0x00000004
