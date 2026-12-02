@@ -2028,7 +2028,13 @@ log_mbdDie(int sig)
 
     logPtr->eventLog.mbdDieLog.numRemoveJobs = numRemoveJobs;
     logPtr->eventLog.mbdDieLog.exitCode = sig;
-    strncpy(logPtr->eventLog.mbdDieLog.msg, mbdCtrlReq.msg, MAXLINELEN-1);
+    /*
+     * mbdCtrlReq.msg is only set when the exit was requested by badmin;
+     * every other fatal exit (memory, resign, fatal) passes NULL here and
+     * would crash inside the function that records why mbatchd is exiting
+     */
+    if (mbdCtrlReq.msg != NULL)
+        strncpy(logPtr->eventLog.mbdDieLog.msg, mbdCtrlReq.msg, MAXLINELEN-1);
     putEventRec(fname);
 }
 
