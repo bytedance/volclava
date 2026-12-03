@@ -21,6 +21,7 @@
 #include "lib.h"
 #include "../intlib/outwire.h"
 
+
 #ifndef MIN
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #endif
@@ -596,7 +597,7 @@ xdr_shortLsInfo( XDR *xdrs, struct shortLsInfo *shortLInfo, struct LSFHeader *hd
             shortLInfo->resName[i] = currp;
         for (i=0; i < shortLInfo->nTypes; i++, currp += nameSize)
             shortLInfo->hostTypes[i] = currp;
-        for (i=0; i < shortLInfo->nModels; i++, currp += MAXLSFNAMELEN)
+        for (i=0; i < shortLInfo->nModels; i++, currp += nameSize)
             shortLInfo->hostModels[i] = currp;
     }
 

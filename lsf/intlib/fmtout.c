@@ -226,11 +226,6 @@ fmt_output_parse(const char *format, const struct fmt_field_def *fields,
     if (!request->columns)
         return fmt_set_error(errbuf, errbuf_len, "Out of memory.", NULL);
 
-    request->selected = calloc(num_fields, sizeof(*request->selected));
-    if (!request->selected) {
-        fmt_output_free(request);
-        return fmt_set_error(errbuf, errbuf_len, "Out of memory.", NULL);
-    }
     p = format;
     while (*p) {
         const char *token_start;
@@ -242,8 +237,9 @@ fmt_output_parse(const char *format, const struct fmt_field_def *fields,
         size_t field_len;
         int width = 0;
         int right_align = 0;
-        int has_width = 0;
+        int has_width = 0, i;
         const struct fmt_field_def *field;
+        const int *dependency;
 
         while (*p && isspace((unsigned char)*p))
             p++;
@@ -351,11 +347,14 @@ fmt_output_parse(const char *format, const struct fmt_field_def *fields,
 
         request->columns[request->num_columns].field = field;
         request->columns[request->num_columns].ui_index = field - fields;
-        request->selected[field - fields] = 1;
-        fmt_add_dependencies(&request->schema, field);
+        for (dependency = field->dependencies; dependency && *dependency >= 0; dependency++)
+            output_add(&request->schema, *dependency);
         request->columns[request->num_columns].width = width;
         request->columns[request->num_columns].right_align = right_align;
-        request->columns[request->num_columns].has_width = has_width;
+        for (i = 0; i < request->num_columns; i++)
+            if (!strcasecmp(request->columns[i].field->name, field->name))
+                break;
+        request->columns[request->num_columns].json_duplicate = i < request->num_columns;
         request->num_columns++;
         free(token);
     }
@@ -375,7 +374,6 @@ fmt_output_free(struct fmt_request *request)
     if (!request)
         return;
 
-    free(request->selected);
     free(request->columns);
     memset(request, 0, sizeof(*request));
 }
@@ -390,7 +388,6 @@ fmt_output_print_header(FILE *out, const struct fmt_request *request)
     for (i = 0; i < request->num_columns; i++) {
         const struct fmt_column *column = &request->columns[i];
 
-        if (!column->field) return;
         if (i > 0)
             fputc(request->has_delimiter ? request->delimiter : ' ', out);
         fmt_print_field(out, column->field->header, column->width,
@@ -405,17 +402,12 @@ fmt_output_print_value(FILE *out, const struct fmt_request *request,
 {
     const struct fmt_column *column;
 
-    if (!out || !request || !request->columns || column_index < 0 ||
-        column_index >= request->num_columns ||
-        !request->columns[column_index].field)
+    if (!out || !request || !request->columns ||
+        column_index < 0 || column_index >= request->num_columns)
         return;
 
-    if (column_index > 0) {
-        if (request->has_delimiter)
-            fputc(request->delimiter, out);
-        else
-            fputc(' ', out);
-    }
+    if (column_index > 0)
+        fputc(request->has_delimiter ? request->delimiter : ' ', out);
 
     column = &request->columns[column_index];
     fmt_print_field(out, value, column->width, column->right_align,
@@ -432,20 +424,17 @@ int
 fmt_json_value(cJSON *record, const struct fmt_request *request,
                int index, const char *value)
 {
-    const struct fmt_field_def *field;
-    const char *key;
+    const struct fmt_column *column;
     cJSON *item;
-    if (!record || !request || !request->columns || index < 0 ||
-        index >= request->num_columns || !request->columns[index].field)
+    if (!record || !request || index < 0 || index >= request->num_columns)
         return -1;
-    field = request->columns[index].field;
-    key = field->json_key ? field->json_key : field->name;
-    if (cJSON_GetObjectItem(record, key))
+    column = &request->columns[index];
+    if (column->json_duplicate)
         return 0;
     item = cJSON_CreateString(value ? value : "-");
     if (!item)
         return -1;
-    if (!cJSON_AddItemToObject(record, key, item)) {
+    if (!cJSON_AddItemToObject(record, column->field->name, item)) {
         cJSON_Delete(item);
         return -1;
     }

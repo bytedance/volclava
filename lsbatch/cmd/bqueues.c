@@ -67,11 +67,6 @@ extern int terminateWhen_(int *, char *);
 
 static char fomt[200];
 
-#define queueOutputFields output_queue_fields
-
-#define NUM_QUEUE_OUTPUT_FIELDS \
-    ((int)(sizeof(queueOutputFields) / sizeof(queueOutputFields[0])))
-
 void
 usage (char *cmd)
 {
@@ -107,13 +102,12 @@ main(int argc, char **argv)
         exit(-1);
     }
 
-    while ((cc = getopt_output(argc, argv, "Vhlwrm:u:o:j:")) != EOF) {
+    while ((cc = getopt_output(argc, argv, "Vhlwrm:u:o:")) != EOF) {
         switch (cc) {
             case OPT_NOHEADER:
                 noheader = TRUE;
                 break;
-            case 'j':
-                if (strcmp(optarg, "son") != 0) usage(argv[0]);
+            case OPT_JSON:
                 jsonflag = 1;
                 break;
             case 'l':
@@ -160,7 +154,7 @@ main(int argc, char **argv)
         exit(-1);
     }
     if (oflag) {
-        if (fmt_output_parse(fieldName, queueOutputFields, NUM_QUEUE_OUTPUT_FIELDS,
+        if (fmt_output_parse(fieldName, output_queue_fields, OUTPUT_QUEUE_FIELDS_COUNT,
                              &formatRequest, fmtErrbuf, sizeof(fmtErrbuf)) < 0) {
             fprintf(stderr, "%s\n", fmtErrbuf);
             exit(-1);
@@ -244,17 +238,12 @@ stringOrDash(const char *value)
 static void
 formatQueueStatus(struct queueInfoEnt *queue, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%s:",
-             (queue->qStatus & QUEUE_STAT_OPEN) ? I18N_Open : I18N_Closed);
+    int active = (queue->qStatus & (QUEUE_STAT_ACTIVE | QUEUE_STAT_RUN)) ==
+                 (QUEUE_STAT_ACTIVE | QUEUE_STAT_RUN);
 
-    if (queue->qStatus & QUEUE_STAT_ACTIVE) {
-        if (queue->qStatus & QUEUE_STAT_RUN)
-            strncat(buf, I18N_Active, buflen - strlen(buf) - 1);
-        else
-            strncat(buf, I18N_Inact, buflen - strlen(buf) - 1);
-    } else {
-        strncat(buf, I18N_Inact, buflen - strlen(buf) - 1);
-    }
+    snprintf(buf, buflen, "%s:%s",
+             (queue->qStatus & QUEUE_STAT_OPEN) ? I18N_Open : I18N_Closed,
+             active ? I18N_Active : I18N_Inact);
 }
 
 static void

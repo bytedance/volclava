@@ -39,17 +39,8 @@ struct fmt_field_def {
     const char *header;          /* Display header string for tabular text output */
     int default_width;           /* Default column width in characters */
     unsigned int flags;          /* Formatting flags (e.g. FMT_FIELD_KEEP_TAIL) */
-    const char *json_key;        /* Key name for JSON output; NULL defaults to name */
     const int *dependencies;     /* Wire indices terminated by -1, or NULL */
 };
-
-static inline void
-fmt_add_dependencies(struct output_schema *schema, const struct fmt_field_def *field)
-{
-    const int *dep;
-    for (dep = field->dependencies; dep && *dep >= 0; dep++)
-        output_add(schema, *dep);
-}
 
 /* Parsed output column specification. */
 struct fmt_column {
@@ -57,12 +48,11 @@ struct fmt_column {
     const struct fmt_field_def *field; /* Pointer to field metadata */
     int width;                         /* Target column width in characters */
     int right_align;                   /* 1 if right-aligned, 0 for left-aligned */
-    int has_width;                     /* 1 if width was explicitly specified */
+    int json_duplicate;                /* A previous column uses the same JSON key */
 };
 
 /* Parsed custom output request containing all columns and layout options. */
 struct fmt_request {
-    unsigned char *selected;
     struct output_schema schema;
     struct fmt_column *columns;        /* Dynamically allocated column array */
     int num_columns;                   /* Number of requested columns */
@@ -102,7 +92,7 @@ void fmt_output_print_value(FILE *out, const struct fmt_request *request,
 void fmt_output_print_eol(FILE *out);
 
 /*
- * Append a field value to a cJSON record object using the field's json_key.
+ * Append a field value to a cJSON record object using its canonical field name.
  * Values are unpadded strings; duplicate fields are emitted only once.
  * Returns 0 on success, or -1 on failure.
  */

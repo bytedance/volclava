@@ -970,11 +970,8 @@ getJobHostFactor(struct jobInfoEnt *job, char **hostPtr)
     if (strcmp(hostName, hostSpec) != 0)
         return 1.0;
     factor = getCpuFactor(hostName, TRUE);
-    if (!factor || !isfinite(*factor) || *factor <= 0) {
-        fprintf(stderr, "Cannot obtain execution host information: %s\n",
-                ls_errmsg[lserrno]);
-        exit(-1);
-    }
+    if (!factor || !isfinite(*factor) || *factor <= 0)
+        return 0;
     if (hostPtr)
         *hostPtr = job->exHosts[0];
     return *factor;
@@ -987,11 +984,11 @@ normalizeCpuTime(float cpuTime, float hostFactor, float cpuFactor)
 
     if (cpuFactor <= 0 || cpuTime <= 0)
         return cpuTime;
+    if (!isfinite(hostFactor) || hostFactor <= 0 || !isfinite(cpuFactor))
+        return -1;
     normalized = (double)cpuTime * hostFactor / cpuFactor;
-    if (!isfinite(normalized) || normalized > FLT_MAX) {
-        fprintf(stderr, "Normalized CPU time is out of range\n");
-        exit(-1);
-    }
+    if (!isfinite(normalized) || normalized > FLT_MAX)
+        return -1;
     return (float)normalized;
 }
 

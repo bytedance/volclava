@@ -1049,7 +1049,6 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
     struct uData *uPtr = NULL;
     int numJobs = 0;
     int arraySize = 0;
-    int ret;
     char allqueues = FALSE;
     char allusers = FALSE;
     char allhosts = FALSE;
@@ -1087,9 +1086,9 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
                     continue;
                 if (findLastJob(jobInfoReq->options, elem, &recentJob) == FALSE)
                     continue;
-                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraySize);
-                if (ret != LSBE_NO_ERROR)
-                    return ret;
+                joblist = growJobList(joblist, numJobs, &arraySize);
+                if (!joblist)
+                    return LSBE_NO_MEM;
                 joblist[numJobs++] = elem;
             }
             continue;
@@ -1100,9 +1099,9 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
             continue;
         if (findLastJob(jobInfoReq->options, entry->job, &recentJob) == FALSE)
             continue;
-        ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraySize);
-        if (ret != LSBE_NO_ERROR)
-            return ret;
+        joblist = growJobList(joblist, numJobs, &arraySize);
+        if (!joblist)
+            return LSBE_NO_MEM;
         joblist[numJobs++] = entry->job;
     }
 
@@ -1172,8 +1171,8 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 continue;
             if (entry->job->jobId != jobInfoReq->jobId)
                 continue;
-            if (ensureJobListCapacity((void ***)&jobs, numNodes, &arraySize)
-                != LSBE_NO_ERROR)
+            jobs = growJobList(jobs, numNodes, &arraySize);
+            if (!jobs)
                 return LSBE_NO_MEM;
             jobs[numNodes++] = entry->job;
             *jgList = jobs;
@@ -1212,8 +1211,8 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (!qmbdIsSelectedJgrp(jobInfoReq, entry->job, allqueues,
                                         allusers, allhosts, uGrp, idxList))
                     continue;
-                if (ensureJobListCapacity((void ***)&jobs, numNodes, &arraySize)
-                    != LSBE_NO_ERROR) {
+                jobs = growJobList(jobs, numNodes, &arraySize);
+                if (!jobs) {
                     freeIdxList(idxList);
                     return LSBE_NO_MEM;
                 }
@@ -1231,8 +1230,8 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (!qmbdIsSelectedJgrp(jobInfoReq, elem, allqueues,
                                         allusers, allhosts, uGrp, idxList))
                     continue;
-                if (ensureJobListCapacity((void ***)&jobs, numNodes, &arraySize)
-                    != LSBE_NO_ERROR) {
+                jobs = growJobList(jobs, numNodes, &arraySize);
+                if (!jobs) {
                     freeIdxList(idxList);
                     return LSBE_NO_MEM;
                 }
@@ -1252,8 +1251,8 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                                 allusers, allhosts, uGrp, idxList))
             continue;
 
-        if (ensureJobListCapacity((void ***)&jobs, numNodes, &arraySize)
-            != LSBE_NO_ERROR) {
+        jobs = growJobList(jobs, numNodes, &arraySize);
+        if (!jobs) {
             freeIdxList(idxList);
             return LSBE_NO_MEM;
         }

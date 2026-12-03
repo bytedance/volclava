@@ -25,13 +25,14 @@
 #include <getopt.h>
 #include <string.h>
 
-enum { OPT_NOHEADER = 256 };
+enum { OPT_NOHEADER = 256, OPT_JSON };
 
 static inline int
 getopt_output(int argc, char **argv, const char *shortopts)
 {
     static const struct option longopts[] = {
         {"noheader", no_argument, NULL, OPT_NOHEADER},
+        {"json", no_argument, NULL, OPT_JSON},
         {NULL, 0, NULL, 0}
     };
     int option = getopt_long_only(argc, argv, shortopts, longopts, NULL);
@@ -40,6 +41,8 @@ getopt_output(int argc, char **argv, const char *shortopts)
      * Accept only the documented single-dash spelling.  Let getopt consume
      * option operands itself, so e.g. -J -noheader still names a job. */
     if (option == OPT_NOHEADER && strcmp(argv[optind - 1], "-noheader") != 0)
+        return '?';
+    if (option == OPT_JSON && strcmp(argv[optind - 1], "-json") != 0)
         return '?';
     return option;
 }
