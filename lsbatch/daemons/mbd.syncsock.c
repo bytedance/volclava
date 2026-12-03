@@ -50,72 +50,6 @@ static struct qmbdSyncEntry *qmbdSyncTail = &qmbdSyncHead;
 static int sendQmbdSubmitReq(struct qmbdSubmitReq *);
 
 /*
- * Grow the temporary result array used when qmbd merges replayed socket jobs
- * into a bjobs result.  The array only stores pointers owned by qmbd.
- * @param[in,out] joblist: Pointer to the result array.
- * @param[in] numJobs: Number of entries already stored.
- * @param[in,out] arraySize: Current allocated capacity.
- * @return: LSBE_NO_ERROR on success, LSBE_NO_MEM on allocation failure.
- */
-static int qmbdEnsureJobListCapacity(struct jData ***joblist,
-                                     int numJobs,
-                                     int *arraySize)
-{
-    struct jData **biglist;
-
-    if (*arraySize == 0) {
-        *arraySize = 32;
-        *joblist = (struct jData **)calloc(*arraySize, sizeof(struct jData *));
-        if (*joblist == NULL)
-            return LSBE_NO_MEM;
-    } else if (numJobs >= *arraySize) {
-        *arraySize *= 2;
-        biglist = (struct jData **)realloc(*joblist,
-                                           *arraySize * sizeof(struct jData *));
-        if (biglist == NULL) {
-            FREEUP(*joblist);
-            return LSBE_NO_MEM;
-        }
-        *joblist = biglist;
-    }
-
-    return LSBE_NO_ERROR;
-}
-
-/*
- * Grow the temporary node result array used for array/job-group queries.
- * The nodeList entries point to replayed qmbd-local jData objects.
- * @param[in,out] list: Pointer to the nodeList array.
- * @param[in] numNodes: Number of entries already stored.
- * @param[in,out] arraySize: Current allocated capacity.
- * @return: LSBE_NO_ERROR on success, LSBE_NO_MEM on allocation failure.
- */
-static int qmbdEnsureNodeListCapacity(struct nodeList **list,
-                                      int numNodes,
-                                      int *arraySize)
-{
-    struct nodeList *bigList;
-
-    if (*arraySize == 0) {
-        *arraySize = 32;
-        *list = (struct nodeList *)calloc(*arraySize, sizeof(struct nodeList));
-        if (*list == NULL)
-            return LSBE_NO_MEM;
-    } else if (numNodes >= *arraySize) {
-        *arraySize *= 2;
-        bigList = (struct nodeList *)realloc(*list,
-                                             *arraySize * sizeof(struct nodeList));
-        if (bigList == NULL) {
-            FREEUP(*list);
-            return LSBE_NO_MEM;
-        }
-        *list = bigList;
-    }
-
-    return LSBE_NO_ERROR;
-}
-
-/*
  * Convert internal qmbd event opcodes to log-friendly names.
  * @param[in] reqType: qmbd internal request type.
  * @return: Static string name for the request type.
@@ -1115,7 +1049,6 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
     struct uData *uPtr = NULL;
     int numJobs = 0;
     int arraySize = 0;
-    int ret;
     char allqueues = FALSE;
     char allusers = FALSE;
     char allhosts = FALSE;
@@ -1153,9 +1086,9 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
                     continue;
                 if (findLastJob(jobInfoReq->options, elem, &recentJob) == FALSE)
                     continue;
-                ret = qmbdEnsureJobListCapacity(&joblist, numJobs, &arraySize);
-                if (ret != LSBE_NO_ERROR)
-                    return ret;
+                joblist = growJobList(joblist, numJobs, &arraySize);
+                if (!joblist)
+                    return LSBE_NO_MEM;
                 joblist[numJobs++] = elem;
             }
             continue;
@@ -1166,9 +1099,9 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
             continue;
         if (findLastJob(jobInfoReq->options, entry->job, &recentJob) == FALSE)
             continue;
-        ret = qmbdEnsureJobListCapacity(&joblist, numJobs, &arraySize);
-        if (ret != LSBE_NO_ERROR)
-            return ret;
+        joblist = growJobList(joblist, numJobs, &arraySize);
+        if (!joblist)
+            return LSBE_NO_MEM;
         joblist[numJobs++] = entry->job;
     }
 
@@ -1196,16 +1129,16 @@ int selectQmbdSocketSyncJobs(struct jobInfoReq *jobInfoReq,
  * Select replayed socket-sync array/job-group entries for bjobs -A and
  * job-name array queries.
  * @param[in] jobInfoReq: Query filter from the client request.
- * @param[out] jgList: Borrowed nodeList array owned by caller.
+ * @param[out] jgList: Caller-owned list of borrowed job pointers.
  * @param[out] listSize: Number of selected nodes.
  * @return: LSBE_NO_ERROR if nodes are selected, otherwise an LSBE_* code.
  */
 int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
-                              struct nodeList **jgList,
+                              struct jData ***jgList,
                               int *listSize)
 {
     struct qmbdSyncEntry *entry;
-    struct nodeList *nodeList = NULL;
+    struct jData **jobs = NULL;
     struct gData *uGrp = NULL;
     struct idxList *idxList = NULL;
     char jobName[MAX_CMD_DESC_LEN];
@@ -1238,12 +1171,11 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 continue;
             if (entry->job->jobId != jobInfoReq->jobId)
                 continue;
-            if (qmbdEnsureNodeListCapacity(&nodeList, numNodes, &arraySize)
-                != LSBE_NO_ERROR)
+            jobs = growJobList(jobs, numNodes, &arraySize);
+            if (!jobs)
                 return LSBE_NO_MEM;
-            nodeList[numNodes].info = entry->job;
-            nodeList[numNodes++].isJData = TRUE;
-            *jgList = nodeList;
+            jobs[numNodes++] = entry->job;
+            *jgList = jobs;
             *listSize = numNodes;
             return LSBE_NO_ERROR;
         }
@@ -1279,13 +1211,12 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (!qmbdIsSelectedJgrp(jobInfoReq, entry->job, allqueues,
                                         allusers, allhosts, uGrp, idxList))
                     continue;
-                if (qmbdEnsureNodeListCapacity(&nodeList, numNodes, &arraySize)
-                    != LSBE_NO_ERROR) {
+                jobs = growJobList(jobs, numNodes, &arraySize);
+                if (!jobs) {
                     freeIdxList(idxList);
                     return LSBE_NO_MEM;
                 }
-                nodeList[numNodes].info = entry->job;
-                nodeList[numNodes++].isJData = TRUE;
+                jobs[numNodes++] = entry->job;
                 continue;
             }
 
@@ -1299,13 +1230,12 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (!qmbdIsSelectedJgrp(jobInfoReq, elem, allqueues,
                                         allusers, allhosts, uGrp, idxList))
                     continue;
-                if (qmbdEnsureNodeListCapacity(&nodeList, numNodes, &arraySize)
-                    != LSBE_NO_ERROR) {
+                jobs = growJobList(jobs, numNodes, &arraySize);
+                if (!jobs) {
                     freeIdxList(idxList);
                     return LSBE_NO_MEM;
                 }
-                nodeList[numNodes].info = elem;
-                nodeList[numNodes++].isJData = TRUE;
+                jobs[numNodes++] = elem;
             }
             continue;
         }
@@ -1321,23 +1251,22 @@ int selectQmbdSocketSyncJgrps(struct jobInfoReq *jobInfoReq,
                                 allusers, allhosts, uGrp, idxList))
             continue;
 
-        if (qmbdEnsureNodeListCapacity(&nodeList, numNodes, &arraySize)
-            != LSBE_NO_ERROR) {
+        jobs = growJobList(jobs, numNodes, &arraySize);
+        if (!jobs) {
             freeIdxList(idxList);
             return LSBE_NO_MEM;
         }
-        nodeList[numNodes].info = entry->job;
-        nodeList[numNodes++].isJData = TRUE;
+        jobs[numNodes++] = entry->job;
     }
 
     freeIdxList(idxList);
     if (numNodes > 0) {
-        *jgList = nodeList;
+        *jgList = jobs;
         *listSize = numNodes;
         return LSBE_NO_ERROR;
     }
 
-    FREEUP(nodeList);
+    FREEUP(jobs);
     return LSBE_NO_JOB;
 }
 

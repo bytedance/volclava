@@ -107,9 +107,14 @@ extern bool_t xdr_jobInfoEnt(XDR *,
 			     struct jobInfoEnt *, 
 			     struct LSFHeader *);
 
-extern bool_t xdr_jobInfoReq(XDR *, 
-			     struct jobInfoReq *, 
-			     struct LSFHeader *);
+extern bool_t xdr_jobInfoReq(XDR *,
+                             struct jobInfoReq *,
+                             struct LSFHeader *);
+extern bool_t xdr_o_jobOutputHead(XDR *, struct jobOutputHead *, struct LSFHeader *);
+extern bool_t xdr_o_jobOutputRow(XDR *, struct jobInfoEnt *, const struct output_schema *);
+extern bool_t xdr_o_jobId(XDR *, LS_LONG_INT *);
+extern bool_t xdr_o_arrayInfo(XDR *, int *, int *);
+extern bool_t xdr_o_pids(XDR *, void *);
 
 extern bool_t xdr_jobPeekReq(XDR *, 
 			     struct jobPeekReq *, 
@@ -178,3 +183,5 @@ extern bool_t xdr_rsrcLimitInfoReply(XDR *,
                                     struct LSFHeader *);
 
 extern int  xdrsize_RsrcLimitInfoReply(struct rsrcLimitInfoReply *);
+extern bool_t xdr_o_hostOutputReply(XDR *, struct hostDataReply *, struct LSFHeader *);
+extern bool_t xdr_o_queueOutputReply(XDR *, struct queueInfoReply *, struct LSFHeader *);

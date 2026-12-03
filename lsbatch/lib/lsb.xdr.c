@@ -25,8 +25,7 @@
 #include <stdlib.h>
 
 #include "lsb.h"
-
-bool_t xdr_var_string(XDR *, char **);
+#include "lib.xdr.h"
 
 static int    allocLoadIdx(float **sched, float **stop, int *outSize, int size);
 
@@ -137,8 +136,10 @@ xdr_submitReq (XDR *xdrs, struct submitReq *submitReq, struct LSFHeader *hdr)
     if (xdrs->x_op == XDR_DECODE && submitReq->numAskedHosts > 0) {
 	submitReq->askedHosts = (char **)
 		calloc(submitReq->numAskedHosts, sizeof (char *));
-	if (submitReq->askedHosts == NULL)
+	if (submitReq->askedHosts == NULL) {
+	    submitReq->numAskedHosts = 0;
 	    return (FALSE);
+	}
     }
 
 
@@ -407,10 +408,29 @@ xdr_modifyReq (XDR *xdrs, struct  modifyReq *modifyReq, struct LSFHeader *hdr)
 
 }
 
+static bool_t
+xdr_o_jobSchema(XDR *xdrs, struct output_schema *schema)
+{
+    return xdr_o_schema(xdrs, schema, JOB_WIRE_COUNT) &&
+           !output_has(schema, JOB_WIRE_RESERVED_19);
+}
+
 bool_t
 xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
 {
     int jobArrId, jobArrElemId;
+    int hasOutputFields = hdr && hdr->opCode == BATCH_OUTPUT;
+
+    if (xdrs->x_op == XDR_FREE) {
+        xdr_var_string(xdrs, &jobInfoReq->userName);
+        xdr_var_string(xdrs, &jobInfoReq->queue);
+        xdr_var_string(xdrs, &jobInfoReq->host);
+        xdr_var_string(xdrs, &jobInfoReq->jobName);
+        return TRUE;
+    }
+
+    if (xdrs->x_op == XDR_DECODE)
+        jobInfoReq->schema.count = 0;
 
     if (!xdr_var_string(xdrs, &jobInfoReq->userName))
 	return (FALSE);
@@ -432,6 +452,10 @@ xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
     }
     if (xdrs->x_op == XDR_DECODE) {
 	jobId32To64(&jobInfoReq->jobId,jobArrId,jobArrElemId);
+    }
+    if (hasOutputFields) {
+        if (!xdr_o_jobSchema(xdrs, &jobInfoReq->schema))
+            return (FALSE);
     }
 
     return(TRUE);
@@ -795,96 +819,72 @@ bool_t
 xdr_jobInfoHead (XDR *xdrs, struct jobInfoHead *jobInfoHead,
                  struct LSFHeader *hdr)
 {
-    static __thread char **hostNames = NULL;
-    static __thread int numJobs = 0, numHosts = 0;
-    static __thread LS_LONG_INT *jobIds = NULL;
-    char *sp;
-    int *jobArrIds = NULL, *jobArrElemIds = NULL;
-    int i;
+    static __thread char **hostNames;
+    static __thread int numJobs, numHosts;
+    static __thread LS_LONG_INT *jobIds;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    int i, id, element;
 
-    if (!(xdr_int(xdrs, &(jobInfoHead->numJobs)) &&
-          xdr_int(xdrs, &(jobInfoHead->numHosts)))) {
-        return (FALSE);
-    }
-    if ( jobInfoHead->numJobs > 0) {
-	if ((jobArrIds = (int *) calloc(jobInfoHead->numJobs,
-					sizeof(int))) == NULL) {
-	    lsberrno = LSBE_NO_MEM;
-	    return (FALSE);
-	}
-	if ((jobArrElemIds = (int *) calloc(jobInfoHead->numJobs,
-					    sizeof(int))) == NULL) {
-	    lsberrno = LSBE_NO_MEM;
-	    FREEUP(jobArrIds);
-	    return (FALSE);
-	}
-    }
+    if (!xdr_int(xdrs, &jobInfoHead->numJobs) ||
+        !xdr_int(xdrs, &jobInfoHead->numHosts) ||
+        jobInfoHead->numJobs < 0 || jobInfoHead->numHosts < 0 ||
+        !xdr_has_elements(xdrs, 2 * (size_t)jobInfoHead->numJobs +
+                          jobInfoHead->numHosts, 4) ||
+        !xdr_budget_take(&budget, jobInfoHead->numJobs, sizeof(*jobIds)) ||
+        !xdr_budget_take(&budget, jobInfoHead->numHosts, MAXHOSTNAMELEN + 1 + sizeof(char *)))
+        return FALSE;
+
     if (xdrs->x_op == XDR_DECODE) {
-        if (jobInfoHead->numJobs > numJobs ) {
-            FREEUP (jobIds);
-            numJobs = 0;
-            if ((jobIds = (LS_LONG_INT *) calloc (jobInfoHead->numJobs,
-                                          sizeof(LS_LONG_INT))) == NULL) {
-                lsberrno = LSBE_NO_MEM;
-                return (FALSE);
-            }
+        if (jobInfoHead->numJobs > numJobs) {
+            LS_LONG_INT *next = realloc(jobIds, (size_t)jobInfoHead->numJobs * sizeof(*jobIds));
+            if (!next)
+                goto noMemory;
+            jobIds = next;
             numJobs = jobInfoHead->numJobs;
         }
-
         if (jobInfoHead->numHosts > numHosts) {
-            for (i = 0; i < numHosts; i++)
-                FREEUP (hostNames[i]);
-            numHosts = 0;
-            FREEUP (hostNames);
-            if ((hostNames = (char **) calloc(jobInfoHead->numHosts,
-                                          sizeof(char *))) == NULL) {
-                lsberrno = LSBE_NO_MEM;
-                return (FALSE);
+            char **next = realloc(hostNames, (size_t)jobInfoHead->numHosts * sizeof(*hostNames));
+            if (!next)
+                goto noMemory;
+            hostNames = next;
+            while (numHosts < jobInfoHead->numHosts) {
+                hostNames[numHosts] = malloc(MAXHOSTNAMELEN + 1);
+                if (!hostNames[numHosts])
+                    goto noMemory;
+                numHosts++;
             }
-            for (i = 0; i < jobInfoHead->numHosts; i++) {
-                hostNames[i] = malloc(MAXHOSTNAMELEN);
-                if (!hostNames[i]) {
-                    numHosts = i;
-                    lsberrno = LSBE_NO_MEM;
-                    return (FALSE);
-                }
-            }
-            numHosts = jobInfoHead->numHosts;
         }
         jobInfoHead->jobIds = jobIds;
         jobInfoHead->hostNames = hostNames;
     }
 
     for (i = 0; i < jobInfoHead->numJobs; i++) {
-	if (xdrs->x_op == XDR_ENCODE) {
-	    jobId64To32(jobInfoHead->jobIds[i],
-			&jobArrIds[i],
-			&jobArrElemIds[i]);
-	}
-        if (!xdr_int(xdrs,&(jobArrIds[i])))
-            return (FALSE);
+        if (xdrs->x_op == XDR_ENCODE)
+            jobId64To32(jobInfoHead->jobIds[i], &id, &element);
+        if (!xdr_int(xdrs, &id))
+            return FALSE;
+        if (xdrs->x_op == XDR_DECODE)
+            jobInfoHead->jobIds[i] = id;
     }
 
-    for (i = 0; i < jobInfoHead->numHosts; i++) {
-        sp = jobInfoHead->hostNames[i];
-        if (xdrs->x_op == XDR_DECODE)
-            sp[0] = '\0';
-        if (!(xdr_string(xdrs, &sp, MAXHOSTNAMELEN)))
-            return (FALSE);
-    }
+    for (i = 0; i < jobInfoHead->numHosts; i++)
+        if (!xdr_string(xdrs, &jobInfoHead->hostNames[i], MAXHOSTNAMELEN))
+            return FALSE;
 
     for (i = 0; i < jobInfoHead->numJobs; i++) {
-	if (!xdr_int(xdrs,&jobArrElemIds[i])) {
-	    return (FALSE);
-	}
-	if (xdrs->x_op == XDR_DECODE) {
-	    jobId32To64(&jobInfoHead->jobIds[i],jobArrIds[i],jobArrElemIds[i]);
-	}
+        if (xdrs->x_op == XDR_ENCODE)
+            jobId64To32(jobInfoHead->jobIds[i], &id, &element);
+        if (!xdr_int(xdrs, &element))
+            return FALSE;
+        if (xdrs->x_op == XDR_DECODE)
+            jobId32To64(&jobInfoHead->jobIds[i], (int)jobInfoHead->jobIds[i], element);
     }
-
-    FREEUP(jobArrIds);
-    FREEUP(jobArrElemIds);
     return TRUE;
+
+noMemory:
+    lsberrno = LSBE_NO_MEM;
+    return FALSE;
+
 }
 
 bool_t
@@ -951,6 +951,7 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
     static __thread struct limitDetailEnt *limitDetailTb = NULL;
     static __thread int nLimitDetail = 0;
     int jobArrId, jobArrElemId;
+    u_int payloadStart = xdrs->x_op == XDR_DECODE ? XDR_GETPOS(xdrs) : 0;
 
 
     if (!(xdr_int(xdrs, (int *) &jobInfoReply->jType) &&
@@ -1009,9 +1010,9 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
             reasonTb = calloc (jobInfoReply->numReasons, sizeof(int));
             if (!reasonTb)
                 return (FALSE);
-            jobInfoReply->reasonTb = reasonTb;
             nReasons = jobInfoReply->numReasons;
         }
+        jobInfoReply->reasonTb = reasonTb;
     }
 
     for (i = 0; i < jobInfoReply->nIdx; i++) {
@@ -1046,7 +1047,7 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
 	sp = jobInfoReply->toHosts[i];
         if (!xdr_string(xdrs, &sp, MAXHOSTNAMELEN)) {
 	    if (xdrs->x_op == XDR_DECODE) {
-		for (j=0; j<i; j++)
+		for (j=0; j<=i; j++)
 		    free(jobInfoReply->toHosts[j]);
 		free(jobInfoReply->toHosts);
                 jobInfoReply->numToHosts = 0;
@@ -1131,6 +1132,16 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
         return FALSE;
     }
 
+    /* Older v22 peers end the ordinary reply before resource-limit details.
+     * Compare with the declared payload length so a truncated new reply still
+     * fails instead of being accepted as an old reply. */
+    if (xdrs->x_op == XDR_DECODE && hdr &&
+        hdr->length == XDR_GETPOS(xdrs) - payloadStart) {
+        jobInfoReply->numLimitDetail = 0;
+        jobInfoReply->limitDetailTb = NULL;
+        return TRUE;
+    }
+
     if (!xdr_int(xdrs, &jobInfoReply->numLimitDetail)) {
         return FALSE;
     }
@@ -1178,6 +1189,153 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
 
 }
 
+
+static bool_t
+xdr_o_members(XDR *xdrs, void *row, const struct output_schema *schema,
+              const struct xdr_o_field *members)
+{
+    int i;
+
+    for (i = 0; i < schema->count; i++)
+        if (!xdr_o_field(xdrs, row, &members[schema->index[i]]))
+            return FALSE;
+    return TRUE;
+}
+
+static bool_t
+xdr_o_exhosts(XDR *xdrs, void *value)
+{
+    struct jobInfoEnt *job = value;
+    int i;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    if (xdrs->x_op == XDR_FREE) {
+        if (job->exHosts)
+            for (i = 0; i < job->numExHosts; i++)
+                FREEUP(job->exHosts[i]);
+        FREEUP(job->exHosts);
+        job->numExHosts = 0;
+        return TRUE;
+    }
+    if (!xdr_int(xdrs, &job->numExHosts) ||
+        job->numExHosts < 0 ||
+        !xdr_has_elements(xdrs, job->numExHosts, 4) ||
+        !xdr_budget_take(&budget, job->numExHosts, sizeof(*job->exHosts)))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE && job->numExHosts) {
+        job->exHosts = calloc(job->numExHosts, sizeof(*job->exHosts));
+        if (!job->exHosts)
+            return FALSE;
+    }
+    for (i = 0; i < job->numExHosts; i++)
+        if (!xdr_var_string(xdrs, &job->exHosts[i]))
+            return FALSE;
+    return TRUE;
+}
+
+bool_t
+xdr_o_pids(XDR *xdrs, void *value)
+{
+    struct jRusage *usage = value;
+    int i;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    if (xdrs->x_op == XDR_FREE) {
+        FREEUP(usage->pidInfo);
+        usage->npids = 0;
+        return TRUE;
+    }
+    if (!xdr_int(xdrs, &usage->npids) ||
+        usage->npids < 0 ||
+        !xdr_has_elements(xdrs, usage->npids, 4) ||
+        !xdr_budget_take(&budget, usage->npids, sizeof(*usage->pidInfo)))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE && usage->npids)
+        usage->pidInfo = calloc(usage->npids, sizeof(*usage->pidInfo));
+    if (usage->npids && !usage->pidInfo)
+        return FALSE;
+    for (i = 0; i < usage->npids; i++)
+        if (!xdr_int(xdrs, &usage->pidInfo[i].pid))
+            return FALSE;
+    return TRUE;
+}
+
+static bool_t
+xdr_o_hostSpec(XDR *xdrs, void *value)
+{
+    return xdr_string(xdrs, value, MAXHOSTNAMELEN);
+}
+
+bool_t
+xdr_o_arrayInfo(XDR *xdrs, int *type, int *counts)
+{
+    int i;
+    if (!xdr_int(xdrs, type))
+        return FALSE;
+    if (*type == JGRP_NODE_ARRAY) {
+        for (i = 0; i < NUM_JGRP_COUNTERS; i++)
+            if (!xdr_int(xdrs, &counts[i]))
+                return FALSE;
+    }
+    return TRUE;
+}
+
+static bool_t
+xdr_o_jobArrayInfo(XDR *xdrs, void *value)
+{
+    struct jobInfoEnt *job = value;
+    return xdr_o_arrayInfo(xdrs, &job->jType, job->counter);
+}
+
+static const struct xdr_o_field xdr_o_jobFields[JOB_WIRE_COUNT] = {
+    [JOB_OUTPUT_USER] = {offsetof(struct jobInfoEnt, user), XDR_O_STRING},
+    [JOB_OUTPUT_STAT] = {offsetof(struct jobInfoEnt, status), XDR_O_INT},
+    [JOB_OUTPUT_QUEUE] = {offsetof(struct jobInfoEnt, submit.queue), XDR_O_STRING},
+    [JOB_OUTPUT_FROM_HOST] = {offsetof(struct jobInfoEnt, fromHost), XDR_O_STRING},
+    [JOB_OUTPUT_EXEC_HOST] = {0, XDR_O_CUSTOM, xdr_o_exhosts},
+    [JOB_OUTPUT_JOB_NAME] = {offsetof(struct jobInfoEnt, submit.jobName), XDR_O_STRING},
+    [JOB_OUTPUT_SUBMIT_TIME] = {offsetof(struct jobInfoEnt, submitTime), XDR_O_TIME},
+    [JOB_OUTPUT_PROJ_NAME] = {offsetof(struct jobInfoEnt, submit.projectName), XDR_O_STRING},
+    [JOB_OUTPUT_CPU_USED] = {offsetof(struct jobInfoEnt, cpuTime), XDR_O_FLOAT},
+    [JOB_OUTPUT_MEM] = {offsetof(struct jobInfoEnt, runRusage.mem), XDR_O_INT},
+    [JOB_OUTPUT_SWAP] = {offsetof(struct jobInfoEnt, runRusage.swap), XDR_O_INT},
+    [JOB_OUTPUT_PIDS] = {offsetof(struct jobInfoEnt, runRusage), XDR_O_CUSTOM, xdr_o_pids},
+    [JOB_OUTPUT_START_TIME] = {offsetof(struct jobInfoEnt, startTime), XDR_O_TIME},
+    [JOB_OUTPUT_FINISH_TIME] = {offsetof(struct jobInfoEnt, endTime), XDR_O_TIME},
+    [JOB_OUTPUT_EXIT_CODE] = {offsetof(struct jobInfoEnt, exitStatus), XDR_O_INT},
+    [JOB_OUTPUT_REASONS] = {offsetof(struct jobInfoEnt, reasons), XDR_O_INT},
+    [JOB_OUTPUT_MAX_MEM] = {offsetof(struct jobInfoEnt, maxMem), XDR_O_INT},
+    [JOB_OUTPUT_AVG_MEM] = {offsetof(struct jobInfoEnt, avgMem), XDR_O_INT},
+    [JOB_OUTPUT_HOST_SPEC] = {offsetof(struct jobInfoEnt, submit.hostSpec), XDR_O_CUSTOM, xdr_o_hostSpec},
+    [JOB_OUTPUT_ARRAY_INFO] = {0, XDR_O_CUSTOM, xdr_o_jobArrayInfo},
+};
+
+bool_t
+xdr_o_jobId(XDR *xdrs, LS_LONG_INT *id)
+{
+    int jobId, arrayIndex;
+    if (xdrs->x_op == XDR_ENCODE)
+        jobId64To32(*id, &jobId, &arrayIndex);
+    if (!xdr_int(xdrs, &jobId) || !xdr_int(xdrs, &arrayIndex))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE)
+        jobId32To64(id, jobId, arrayIndex);
+    return TRUE;
+}
+
+bool_t
+xdr_o_jobOutputRow(XDR *xdrs, struct jobInfoEnt *job, const struct output_schema *schema)
+{
+    if (xdrs->x_op != XDR_FREE && !xdr_o_jobId(xdrs, &job->jobId))
+        return FALSE;
+    return xdr_o_members(xdrs, job, schema, xdr_o_jobFields);
+}
+
+bool_t
+xdr_o_jobOutputHead(XDR *xdrs, struct jobOutputHead *head, struct LSFHeader *hdr)
+{
+    return xdr_jobInfoHead(xdrs, head->info, hdr) &&
+           xdr_o_jobSchema(xdrs, &head->schema);
+}
+
 bool_t
 xdr_queueInfoReply (XDR *xdrs, struct queueInfoReply *qInfoReply,
 		    struct LSFHeader *hdr)
@@ -1192,6 +1350,19 @@ xdr_queueInfoReply (XDR *xdrs, struct queueInfoReply *qInfoReply,
 	  && xdr_int(xdrs, &(qInfoReply->badQueue))
 	  && xdr_int(xdrs, &qInfoReply->nIdx)))
         return (FALSE);
+
+    {
+        size_t rowsBudget = XDR_QUERY_MEMORY_LIMIT;
+        size_t rowBudget = XDR_QUERY_MEMORY_LIMIT;
+
+        if (qInfoReply->numQueues < 0 || qInfoReply->nIdx < 0 ||
+            !xdr_budget_take(&rowBudget, qInfoReply->nIdx, 2 * sizeof(float)) ||
+            !xdr_has_elements(xdrs, qInfoReply->numQueues, 4 + 8 * (size_t)qInfoReply->nIdx) ||
+            !xdr_budget_take(&rowsBudget, qInfoReply->numQueues,
+                             sizeof(struct queueInfoEnt) + 2 * (MAX_LSB_NAME_LEN + 1) +
+                             (XDR_QUERY_MEMORY_LIMIT - rowBudget)))
+            return FALSE;
+    }
 
     if (xdrs->x_op == XDR_DECODE) {
 
@@ -1212,8 +1383,8 @@ xdr_queueInfoReply (XDR *xdrs, struct queueInfoReply *qInfoReply,
 		qInfo[i].queue = NULL;
 		qInfo[i].hostSpec = NULL;
 		memSize = i + 1;
-		if (!(qInfo[i].queue = malloc (MAX_LSB_NAME_LEN))
-		    || !(qInfo[i].hostSpec = malloc (MAX_LSB_NAME_LEN)))
+		if (!(qInfo[i].queue = malloc (MAX_LSB_NAME_LEN + 1))
+		    || !(qInfo[i].hostSpec = malloc (MAX_LSB_NAME_LEN + 1)))
 		    return (FALSE);
 	    }
 	}
@@ -1433,10 +1604,14 @@ xdr_infoReq (XDR *xdrs, struct infoReq *infoReq,
                  struct LSFHeader *hdr)
 {
     int i;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT, stringCount;
+    int hasOutputFields = hdr && hdr->opCode == BATCH_OUTPUT;
 
     if(xdrs->x_op == XDR_FREE){
-        for (i = 0; i < infoReq->numNames + 2; i++)
-            FREEUP(infoReq->names[i]);
+        if (infoReq->names) {
+            for (i = 0; i < infoReq->numNames + 2; i++)
+                FREEUP(infoReq->names[i]);
+        }
         FREEUP(infoReq->names);
         FREEUP(infoReq->resReq);
         return (TRUE);
@@ -1446,11 +1621,18 @@ xdr_infoReq (XDR *xdrs, struct infoReq *infoReq,
         return (FALSE);
 
 
-    if (!(xdr_int(xdrs, &(infoReq->numNames))))
-        return (FALSE);
+    if (!xdr_int(xdrs, &infoReq->numNames) ||
+        infoReq->numNames < 0 || infoReq->numNames > INT_MAX - 2)
+        return FALSE;
+    stringCount = (size_t)infoReq->numNames + !!(infoReq->options & CHECK_HOST)
+                  + !!(infoReq->options & CHECK_USER) + 1;
+    if (!xdr_has_elements(xdrs, stringCount + hasOutputFields, 4) ||
+        !xdr_budget_take(&budget, (size_t)infoReq->numNames + 2, sizeof(char *)))
+        return FALSE;
 
     if (xdrs->x_op == XDR_DECODE) {
-        if ((infoReq->names = (char **)calloc (infoReq->numNames + 2, sizeof(char *))) == NULL) {
+        infoReq->schema.count = 0;
+        if ((infoReq->names = calloc((size_t)infoReq->numNames + 2, sizeof(char *))) == NULL) {
             return(FALSE);
         }
     }
@@ -1473,6 +1655,10 @@ xdr_infoReq (XDR *xdrs, struct infoReq *infoReq,
 
     if (!xdr_var_string(xdrs, &infoReq->resReq))
         return (FALSE);
+    if (hasOutputFields) {
+        if (!xdr_o_schema(xdrs, &infoReq->schema, hdr->reserved == OUTPUT_HOST ? HOST_WIRE_COUNT : QUEUE_WIRE_COUNT))
+            return (FALSE);
+    }
 
     return(TRUE);
 
@@ -1483,101 +1669,69 @@ xdr_hostDataReply(XDR *xdrs,
                   struct hostDataReply *hostDataReply,
                   struct LSFHeader *hdr)
 {
-    int i, hostCount;
-    struct hostInfoEnt *hInfoTmp ;
-    char *sp;
-    static __thread struct hostInfoEnt *hInfo = NULL;
-    static __thread int curNumHInfo = 0;
-    static __thread char *mem = NULL;
-    static __thread float *loadSched = NULL, *loadStop = NULL, *load = NULL;
-    static __thread float *realLoad = NULL;
-    static __thread int nIdx = 0, *busySched = NULL, *busyStop = NULL;
+    static __thread void *slab;
+    static __thread size_t slabSize;
+    const size_t nameBytes = MAXHOSTNAMELEN + 1 + 2 * (MAXLINELEN + 1);
+    size_t budget = XDR_QUERY_MEMORY_LIMIT, rowBudget = XDR_QUERY_MEMORY_LIMIT;
+    size_t rows, indices, words;
+    int i;
 
-    if (! xdr_int(xdrs, &hostDataReply->numHosts)
-        || !xdr_int(xdrs, &hostDataReply->badHost)
-        || !xdr_int(xdrs, &hostDataReply->nIdx))
+    if (xdrs->x_op == XDR_FREE)
+        return TRUE;
+
+    if (!xdr_int(xdrs, &hostDataReply->numHosts) ||
+        !xdr_int(xdrs, &hostDataReply->badHost) ||
+        !xdr_int(xdrs, &hostDataReply->nIdx) ||
+        hostDataReply->numHosts < 0 || hostDataReply->nIdx < 0)
+        return FALSE;
+    rows = hostDataReply->numHosts;
+    indices = hostDataReply->nIdx;
+    words = GET_INTNUM(indices);
+    /* The legacy wire uses four load vectors and two busy maps. */
+    if (!xdr_budget_take(&rowBudget, indices, 4 * sizeof(float)) ||
+        !xdr_budget_take(&rowBudget, words, 2 * sizeof(int)) ||
+        !xdr_has_elements(xdrs, rows, 60 + 16 * indices + 8 * words) ||
+        !xdr_budget_take(&budget, rows, sizeof(struct hostInfoEnt) + nameBytes +
+                         (XDR_QUERY_MEMORY_LIMIT - rowBudget)))
         return FALSE;
 
-    if (xdrs->x_op == XDR_DECODE) {
-        hostCount = hostDataReply->numHosts;
+    if (xdrs->x_op == XDR_DECODE && rows) {
+        size_t bytes = XDR_QUERY_MEMORY_LIMIT - budget;
+        float *load;
+        int *busy;
+        char *names;
 
-        if (curNumHInfo < hostCount) {
-            hInfoTmp = calloc(hostCount, sizeof(struct hostInfoEnt));
-            if (hInfoTmp == NULL) {
+        if (slabSize < bytes) {
+            void *next = realloc(slab, bytes);
+            if (!next) {
                 lsberrno = LSBE_NO_MEM;
-                return(FALSE);
+                return FALSE;
             }
-            if (!(sp = malloc(hostCount
-                              * (MAXHOSTNAMELEN + MAXLINELEN + MAXLINELEN)))) {
-                FREEUP(hInfoTmp);
-                lsberrno = LSBE_NO_MEM;
-                return(FALSE);
-            }
-            if (hInfo != NULL){
-                FREEUP(mem);
-                FREEUP(hInfo);
-            }
-            hInfo = hInfoTmp;
-            curNumHInfo = hostCount;
-	    mem = sp;
-            for (i = 0; i < hostCount; i++ ){
-    	        hInfo[i].host = sp;
-    	        sp += MAXHOSTNAMELEN;
-    	        hInfo[i].windows = sp;
-    	        sp += MAXLINELEN;
-                hInfo[i].actionComment = sp;
-                sp += MAXLINELEN;
-            }
+            slab = next;
+            slabSize = bytes;
         }
-        hostDataReply->hosts = hInfo;
-
-	if (hostDataReply->nIdx * hostDataReply->numHosts > nIdx) {
-	    if (allocLoadIdx(&loadSched,
-                             &loadStop,
-                             &nIdx,
-			     hostDataReply->nIdx * hostDataReply->numHosts) == -1)
-		return FALSE;
-	}
-        FREEUP(load);
-	FREEUP(realLoad);
-	FREEUP(busySched);
-	FREEUP(busyStop);
-
-        if (hostDataReply->numHosts > 0
-	    && (realLoad = malloc(hostDataReply->nIdx
-                                  * hostDataReply->numHosts * sizeof(float))) == NULL)
-	    return (FALSE);
-
-        if (hostDataReply->numHosts > 0
-	    && (load = malloc(hostDataReply->nIdx
-			* hostDataReply->numHosts * sizeof(float))) == NULL)
-            return (FALSE);
-        if (hostDataReply->numHosts > 0
-	    && (busySched = malloc(GET_INTNUM (hostDataReply->nIdx)
-                                   * hostDataReply->numHosts * sizeof(int))) == NULL)
-            return (FALSE);
-        if (hostDataReply->numHosts > 0
-	    && (busyStop = (int *) malloc(GET_INTNUM (hostDataReply->nIdx)
-			* hostDataReply->numHosts * sizeof(int))) == NULL)
-            return (FALSE);
+        hostDataReply->hosts = slab;
+        load = (float *)(hostDataReply->hosts + rows);
+        busy = (int *)(load + rows * indices * 4);
+        names = (char *)(busy + rows * words * 2);
+        for (i = 0; i < hostDataReply->numHosts; i++) {
+            struct hostInfoEnt *row = &hostDataReply->hosts[i];
+            row->loadSched = load;
+            row->loadStop = load + indices;
+            row->realLoad = load + 2 * indices;
+            row->load = load + 3 * indices;
+            load += 4 * indices;
+            row->busySched = busy;
+            row->busyStop = busy + words;
+            busy += 2 * words;
+            row->host = names;
+            row->windows = names + MAXHOSTNAMELEN + 1;
+            row->actionComment = row->windows + MAXLINELEN + 1;
+            names += nameBytes;
+        }
     }
 
     for (i = 0; i < hostDataReply->numHosts; i++) {
-	if (xdrs->x_op == XDR_DECODE) {
-	    hostDataReply->hosts[i].loadSched =
-		loadSched + (i * hostDataReply->nIdx);
-	    hostDataReply->hosts[i].loadStop =
-		loadStop + (i * hostDataReply->nIdx);
-            hostDataReply->hosts[i].realLoad =
-		realLoad + (i * hostDataReply->nIdx);
-	    hostDataReply->hosts[i].load =
-		load + (i * hostDataReply->nIdx);
-            hostDataReply->hosts[i].busySched =
-		busySched + (i * GET_INTNUM (hostDataReply->nIdx));
-            hostDataReply->hosts[i].busyStop =
-		busyStop + (i * GET_INTNUM (hostDataReply->nIdx));
-	}
-
 	if (!xdr_arrayElement(xdrs,
                               (char *)&(hostDataReply->hosts[i]),
                               hdr,
@@ -2562,3 +2716,166 @@ xdrsize_RsrcLimitInfoReply(struct rsrcLimitInfoReply *reply)
     return len;
 }
 
+/* Compact decoders own their arrays and strings. XDR_FREE is valid after
+ * every partial decode and never releases legacy decoder scratch storage. */
+static bool_t
+xdr_o_hostLoad(XDR *xdrs, void *value)
+{
+    struct hostInfoEnt *row = value;
+    int j;
+    if (xdrs->x_op == XDR_FREE) {
+        FREEUP(row->load);
+        FREEUP(row->realLoad);
+        FREEUP(row->busySched);
+        FREEUP(row->busyStop);
+        return TRUE;
+    }
+    if (!row->nIdx)
+        return TRUE;
+    if (xdrs->x_op == XDR_DECODE) {
+        row->load = calloc(row->nIdx, sizeof(float));
+        row->realLoad = calloc(row->nIdx, sizeof(float));
+        row->busySched = calloc(GET_INTNUM(row->nIdx), sizeof(int));
+        row->busyStop = calloc(GET_INTNUM(row->nIdx), sizeof(int));
+        if (!row->load || !row->realLoad || !row->busySched || !row->busyStop)
+            return FALSE;
+    }
+    for (j = 0; j < row->nIdx; j++)
+        if (!xdr_float(xdrs, &row->load[j]) ||
+            !xdr_float(xdrs, &row->realLoad[j])) return FALSE;
+    for (j = 0; j < GET_INTNUM(row->nIdx); j++)
+        if (!xdr_int(xdrs, &row->busySched[j]) ||
+            !xdr_int(xdrs, &row->busyStop[j])) return FALSE;
+    return TRUE;
+}
+
+static const struct xdr_o_field xdr_o_hostFields[HOST_WIRE_COUNT] = {
+    [HOST_OUTPUT_HOST_NAME] = {offsetof(struct hostInfoEnt, host), XDR_O_STRING},
+    [HOST_OUTPUT_STATUS] = {offsetof(struct hostInfoEnt, hStatus), XDR_O_INT},
+    [HOST_OUTPUT_JL_U] = {offsetof(struct hostInfoEnt, userJobLimit), XDR_O_INT},
+    [HOST_OUTPUT_MAX] = {offsetof(struct hostInfoEnt, maxJobs), XDR_O_INT},
+    [HOST_OUTPUT_NJOBS] = {offsetof(struct hostInfoEnt, numJobs), XDR_O_INT},
+    [HOST_OUTPUT_RUN] = {offsetof(struct hostInfoEnt, numRUN), XDR_O_INT},
+    [HOST_OUTPUT_SSUSP] = {offsetof(struct hostInfoEnt, numSSUSP), XDR_O_INT},
+    [HOST_OUTPUT_USUSP] = {offsetof(struct hostInfoEnt, numUSUSP), XDR_O_INT},
+    [HOST_OUTPUT_RSV] = {offsetof(struct hostInfoEnt, numRESERVE), XDR_O_INT},
+    [HOST_OUTPUT_DISPATCH_WINDOW] = {offsetof(struct hostInfoEnt, windows), XDR_O_STRING},
+    [HOST_OUTPUT_LOAD] = {0, XDR_O_CUSTOM, xdr_o_hostLoad},
+};
+
+bool_t
+xdr_o_hostOutputReply(XDR *xdrs, struct hostDataReply *reply, struct LSFHeader *hdr)
+{
+    int i, hasLoad;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT, loadBudget = XDR_QUERY_MEMORY_LIMIT;
+    size_t columns, wireLoad = 0;
+    (void)hdr;
+    if (xdrs->x_op == XDR_FREE) {
+        if (reply->hosts)
+            for (i = 0; i < reply->numHosts; i++)
+                xdr_o_members(xdrs, &reply->hosts[i], &reply->schema, xdr_o_hostFields);
+        FREEUP(reply->hosts);
+        reply->numHosts = 0;
+        return TRUE;
+    }
+    if (!xdr_o_schema(xdrs, &reply->schema, HOST_WIRE_COUNT) ||
+        !xdr_int(xdrs, &reply->numHosts) ||
+        !xdr_int(xdrs, &reply->badHost) ||
+        reply->numHosts < 0)
+        return FALSE;
+    if (!xdr_int(xdrs, &reply->nIdx) || reply->nIdx < 0)
+        return FALSE;
+    hasLoad = output_has(&reply->schema, HOST_OUTPUT_LOAD);
+    if (!hasLoad && reply->nIdx)
+        return FALSE;
+    if (reply->nIdx) {
+        if (!xdr_budget_take(&loadBudget, reply->nIdx, 2 * sizeof(float)) ||
+            !xdr_budget_take(&loadBudget, GET_INTNUM(reply->nIdx), 2 * sizeof(int)))
+            return FALSE;
+        wireLoad = 8 * ((size_t)reply->nIdx + GET_INTNUM(reply->nIdx));
+    }
+    columns = reply->schema.count - hasLoad;
+    if (!xdr_has_elements(xdrs, reply->numHosts, columns * 4 + wireLoad) ||
+        !xdr_budget_take(&budget, reply->numHosts,
+                         sizeof(struct hostInfoEnt) + (XDR_QUERY_MEMORY_LIMIT - loadBudget)))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE && reply->numHosts) {
+        reply->hosts = calloc(reply->numHosts, sizeof(struct hostInfoEnt));
+        if (!reply->hosts) return FALSE;
+    }
+    for (i = 0; i < reply->numHosts; i++) {
+        struct hostInfoEnt *row = &reply->hosts[i];
+        row->nIdx = reply->nIdx;
+        if (!xdr_o_members(xdrs, row, &reply->schema, xdr_o_hostFields))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static const struct xdr_o_field xdr_o_queueFields[QUEUE_WIRE_COUNT] = {
+    [QUEUE_OUTPUT_QUEUE_NAME] = {offsetof(struct queueInfoEnt, queue), XDR_O_STRING},
+    [QUEUE_OUTPUT_DESCRIPTION] = {offsetof(struct queueInfoEnt, description), XDR_O_STRING},
+    [QUEUE_OUTPUT_PRIORITY] = {offsetof(struct queueInfoEnt, priority), XDR_O_INT},
+    [QUEUE_OUTPUT_STATUS] = {offsetof(struct queueInfoEnt, qStatus), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX] = {offsetof(struct queueInfoEnt, maxJobs), XDR_O_INT},
+    [QUEUE_OUTPUT_JL_U] = {offsetof(struct queueInfoEnt, userJobLimit), XDR_O_INT},
+    [QUEUE_OUTPUT_JL_P] = {offsetof(struct queueInfoEnt, procJobLimit), XDR_O_FLOAT},
+    [QUEUE_OUTPUT_JL_H] = {offsetof(struct queueInfoEnt, hostJobLimit), XDR_O_INT},
+    [QUEUE_OUTPUT_NJOBS] = {offsetof(struct queueInfoEnt, numJobs), XDR_O_INT},
+    [QUEUE_OUTPUT_PEND] = {offsetof(struct queueInfoEnt, numPEND), XDR_O_INT},
+    [QUEUE_OUTPUT_RUN] = {offsetof(struct queueInfoEnt, numRUN), XDR_O_INT},
+    [QUEUE_OUTPUT_RSV] = {offsetof(struct queueInfoEnt, numRESERVE), XDR_O_INT},
+    [QUEUE_OUTPUT_USUSP] = {offsetof(struct queueInfoEnt, numUSUSP), XDR_O_INT},
+    [QUEUE_OUTPUT_SSUSP] = {offsetof(struct queueInfoEnt, numSSUSP), XDR_O_INT},
+    [QUEUE_OUTPUT_NICE] = {offsetof(struct queueInfoEnt, nice), XDR_O_SHORT},
+    [QUEUE_OUTPUT_HOSTS] = {offsetof(struct queueInfoEnt, hostList), XDR_O_STRING},
+    [QUEUE_OUTPUT_RES_REQ] = {offsetof(struct queueInfoEnt, resReq), XDR_O_STRING},
+    [QUEUE_OUTPUT_MAX_CORELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CORE]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_CPULIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CPU]), XDR_O_INT},
+    [QUEUE_OUTPUT_DEFAULT_CPULIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_CPU]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_DATALIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_DATA]), XDR_O_INT},
+    [QUEUE_OUTPUT_DEFAULT_DATALIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_DATA]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_FILELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_FSIZE]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_MEMLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_RSS]), XDR_O_INT},
+    [QUEUE_OUTPUT_DEFAULT_MEMLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_RSS]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_PROCESS]), XDR_O_INT},
+    [QUEUE_OUTPUT_DEFAULT_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_PROCESS]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_STACKLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_STACK]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_SWAPLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_SWAP]), XDR_O_INT},
+    [QUEUE_OUTPUT_MAX_TASKLIMIT] = {offsetof(struct queueInfoEnt, procLimit), XDR_O_INT},
+    [QUEUE_OUTPUT_MIN_TASKLIMIT] = {offsetof(struct queueInfoEnt, minProcLimit), XDR_O_INT},
+    [QUEUE_OUTPUT_DEFAULT_TASKLIMIT] = {offsetof(struct queueInfoEnt, defProcLimit), XDR_O_INT},
+};
+
+bool_t
+xdr_o_queueOutputReply(XDR *xdrs, struct queueInfoReply *reply, struct LSFHeader *hdr)
+{
+    int i;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    (void)hdr;
+    if (xdrs->x_op == XDR_FREE) {
+        if (reply->queues)
+            for (i = 0; i < reply->numQueues; i++)
+                xdr_o_members(xdrs, &reply->queues[i], &reply->schema, xdr_o_queueFields);
+        FREEUP(reply->queues);
+        reply->numQueues = 0;
+        return TRUE;
+    }
+    if (!xdr_o_schema(xdrs, &reply->schema, QUEUE_WIRE_COUNT) ||
+        !xdr_int(xdrs, &reply->numQueues) ||
+        !xdr_int(xdrs, &reply->badQueue) ||
+        reply->numQueues < 0 ||
+        !xdr_has_elements(xdrs, reply->numQueues, (size_t)reply->schema.count * 4) ||
+        !xdr_budget_take(&budget, reply->numQueues, sizeof(struct queueInfoEnt)))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE && reply->numQueues) {
+        reply->queues = calloc(reply->numQueues, sizeof(struct queueInfoEnt));
+        if (!reply->queues) return FALSE;
+    }
+    for (i = 0; i < reply->numQueues; i++) {
+        struct queueInfoEnt *row = &reply->queues[i];
+        if (!xdr_o_members(xdrs, row, &reply->schema, xdr_o_queueFields))
+            return FALSE;
+    }
+    return TRUE;
+}

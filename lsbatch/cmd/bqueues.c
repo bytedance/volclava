@@ -20,10 +20,19 @@
  */
 
 #include "cmd.h"
+#include "../lib/lsb.h"
+#include "../../lsf/intlib/outputopts.h"
+#include "../../lsf/intlib/outfields.h"
+
+static int jsonflag = 0;
+static int noheader = FALSE;
+
+#include <ctype.h>
 
 void load2Str();
 static void prtQueuesLong (int, struct queueInfoEnt *);
 static void prtQueuesShort (int, struct queueInfoEnt *);
+static void prtQueuesO(int, struct queueInfoEnt *, const struct fmt_request *);
 static void printShareAcctTree(struct shareAcctInfoEnt *, char *);
 static void prtShareAcctHeader();
 static void prtShareAcct(struct shareAcctInfoEnt *);
@@ -31,6 +40,7 @@ static void prtShareAcct(struct shareAcctInfoEnt *);
 static char wflag = FALSE;
 static char lflag = FALSE;
 static char rflag = FALSE;
+static char oflag = FALSE;
 extern int terminateWhen_(int *, char *);
 
 #define QUEUE_NAME_LENGTH    15
@@ -60,7 +70,9 @@ static char fomt[200];
 void
 usage (char *cmd)
 {
-     fprintf(stderr, "%s: %s [-h] [-V] [-w | -l | -r] [-m host_name | -m cluster_name]\n", I18N_Usage, cmd);
+    fprintf(stderr, "%s: %s [-h] [-V]"
+            " [-w | -l | -r | -o output_format [-json]] [-noheader]"
+            " [-m host_name | -m cluster_name]\n", I18N_Usage, cmd);
 
     if (lsbMode_ & LSB_MODE_BATCH)
         fprintf(stderr, " [-u user_name]");
@@ -76,6 +88,10 @@ main(int argc, char **argv)
     struct queueInfoEnt *queueInfo;
     int cc, defaultQ = FALSE;
     char *host = NULL, *user = NULL;
+    char *fieldName = NULL;
+    struct fmt_request formatRequest = {0};
+    char fmtErrbuf[MAXLINELEN];
+    const struct output_schema *schema = NULL;
 
     numQueues = 0;
 
@@ -86,16 +102,22 @@ main(int argc, char **argv)
         exit(-1);
     }
 
-    while ((cc = getopt(argc, argv, "Vhlwrm:u:")) != EOF) {
+    while ((cc = getopt_output(argc, argv, "Vhlwrm:u:o:")) != EOF) {
         switch (cc) {
+            case OPT_NOHEADER:
+                noheader = TRUE;
+                break;
+            case OPT_JSON:
+                jsonflag = 1;
+                break;
             case 'l':
                 lflag = TRUE;
-                if (wflag || rflag)
+                if (wflag || rflag || oflag)
                     usage(argv[0]);
                 break;
             case 'w':
                 wflag = TRUE;
-                if (lflag || rflag)
+                if (lflag || rflag || oflag)
                     usage(argv[0]);
                 break;
             case 'm':
@@ -110,8 +132,14 @@ main(int argc, char **argv)
                 break;
             case 'r':
                 rflag = TRUE;
-                if (lflag || wflag)
+                if (lflag || wflag || oflag)
                     usage(argv[0]);
+                break;
+            case 'o':
+                if (oflag || lflag || wflag || rflag || *optarg == '\0')
+                    usage(argv[0]);
+                oflag = TRUE;
+                fieldName = optarg;
                 break;
             case 'V':
                 fputs(_LS_VERSION_, stdout);
@@ -120,6 +148,18 @@ main(int argc, char **argv)
             default:
                 usage(argv[0]);
         }
+    }
+    if (jsonflag && !oflag) {
+        fprintf(stderr, "bqueues: -json requires -o.\n");
+        exit(-1);
+    }
+    if (oflag) {
+        if (fmt_output_parse(fieldName, output_queue_fields, OUTPUT_QUEUE_FIELDS_COUNT,
+                             &formatRequest, fmtErrbuf, sizeof(fmtErrbuf)) < 0) {
+            fprintf(stderr, "%s\n", fmtErrbuf);
+            exit(-1);
+        }
+        schema = &formatRequest.schema;
     }
 
     numQueues = getNames(argc,
@@ -133,13 +173,20 @@ main(int argc, char **argv)
     else
         queues = NULL;
 
-    TIMEIT(0, (queueInfo = lsb_queueinfo(queues,
-                                         &numQueues,
-                                         host,
-                                         user,
-                                         0)), "lsb_queueinfo");
-
+    TIMEIT(0, (queueInfo = lsb_queueinfo_fmt(queues,
+                                                &numQueues,
+                                                host,
+                                                user,
+                                                0,
+                                                schema)),
+           "lsb_queueinfo_fmt");
     if (!queueInfo) {
+        if (oflag && lsberrno == LSBE_PROTOCOL) {
+            fprintf(stderr, "Server version does not support custom output.\n");
+            exit(-1);
+        }
+        if (oflag)
+            fmt_output_free(&formatRequest);
         if (lsberrno == LSBE_BAD_QUEUE && queues)
             lsb_perror(queues[numQueues]);
         else {
@@ -159,12 +206,203 @@ main(int argc, char **argv)
         return -1;
     }
 
-    if (lflag || rflag)
+    if (oflag)
+        prtQueuesO(numQueues, queueInfo, &formatRequest);
+    else if (lflag || rflag)
         prtQueuesLong(numQueues, queueInfo);
     else
         prtQueuesShort(numQueues, queueInfo);
 
+    if (oflag)
+        fmt_output_free(&formatRequest);
     return 0;
+}
+
+static const char *
+stringOrDash(const char *value)
+{
+    const unsigned char *cursor;
+
+    if (!value)
+        return "-";
+
+    cursor = (const unsigned char *)value;
+    while (*cursor && isspace(*cursor))
+        cursor++;
+    if (*cursor == '\0')
+        return "-";
+
+    return value;
+}
+
+static void
+formatQueueStatus(struct queueInfoEnt *queue, char *buf, size_t buflen)
+{
+    int active = (queue->qStatus & (QUEUE_STAT_ACTIVE | QUEUE_STAT_RUN)) ==
+                 (QUEUE_STAT_ACTIVE | QUEUE_STAT_RUN);
+
+    snprintf(buf, buflen, "%s:%s",
+             (queue->qStatus & QUEUE_STAT_OPEN) ? I18N_Open : I18N_Closed,
+             active ? I18N_Active : I18N_Inact);
+}
+
+static void
+formatIntLimit(int value, int allow_zero, char *buf, size_t buflen)
+{
+    if ((allow_zero && value >= 0 && value < INFINIT_INT) ||
+        (!allow_zero && value > 0 && value < INFINIT_INT))
+        snprintf(buf, buflen, "%d", value);
+    else
+        snprintf(buf, buflen, "-");
+}
+
+static void
+formatFloatLimit(float value, char *buf, size_t buflen)
+{
+    if (value >= 0 && value < INFINIT_FLOAT)
+        snprintf(buf, buflen, "%.1f", value);
+    else
+        snprintf(buf, buflen, "-");
+}
+
+static const char *
+queue_string(void *value, char *buf, size_t buflen)
+{
+    return stringOrDash(*(char **)value);
+}
+
+static const char *
+queue_integer(void *value, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", *(int *)value);
+    return buf;
+}
+
+static const char *
+queue_status(void *value, char *buf, size_t buflen)
+{
+    struct queueInfoEnt *queue = value;
+    formatQueueStatus(queue, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_nonnegative_limit(void *value, char *buf, size_t buflen)
+{
+    formatIntLimit(*(int *)value, TRUE, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_float_limit(void *value, char *buf, size_t buflen)
+{
+    formatFloatLimit(*(float *)value, buf, buflen);
+    return buf;
+}
+
+static const char *
+queue_susp(void *value, char *buf, size_t buflen)
+{
+    struct queueInfoEnt *queue = value;
+    snprintf(buf, buflen, "%d", queue->numSSUSP + queue->numUSUSP);
+    return buf;
+}
+
+static const char *
+queue_short(void *value, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", *(short *)value);
+    return buf;
+}
+
+static const char *
+queue_limit(void *value, char *buf, size_t buflen)
+{
+    formatIntLimit(*(int *)value, FALSE, buf, buflen);
+    return buf;
+}
+
+static const struct {
+    size_t offset;
+    const char *(*get)(void *, char *, size_t);
+} queue_getters[OUTPUT_QUEUE_FIELDS_COUNT] = {
+    [QUEUE_UI_QUEUE_NAME] = {offsetof(struct queueInfoEnt, queue), queue_string},
+    [QUEUE_UI_DESCRIPTION] = {offsetof(struct queueInfoEnt, description), queue_string},
+    [QUEUE_UI_PRIORITY] = {offsetof(struct queueInfoEnt, priority), queue_integer},
+    [QUEUE_UI_STATUS] = {0, queue_status},
+    [QUEUE_UI_MAX] = {offsetof(struct queueInfoEnt, maxJobs), queue_nonnegative_limit},
+    [QUEUE_UI_JL_U] = {offsetof(struct queueInfoEnt, userJobLimit), queue_nonnegative_limit},
+    [QUEUE_UI_JL_P] = {offsetof(struct queueInfoEnt, procJobLimit), queue_float_limit},
+    [QUEUE_UI_JL_H] = {offsetof(struct queueInfoEnt, hostJobLimit), queue_nonnegative_limit},
+    [QUEUE_UI_NJOBS] = {offsetof(struct queueInfoEnt, numJobs), queue_integer},
+    [QUEUE_UI_PEND] = {offsetof(struct queueInfoEnt, numPEND), queue_integer},
+    [QUEUE_UI_RUN] = {offsetof(struct queueInfoEnt, numRUN), queue_integer},
+    [QUEUE_UI_SUSP] = {0, queue_susp},
+    [QUEUE_UI_RSV] = {offsetof(struct queueInfoEnt, numRESERVE), queue_integer},
+    [QUEUE_UI_USUSP] = {offsetof(struct queueInfoEnt, numUSUSP), queue_integer},
+    [QUEUE_UI_SSUSP] = {offsetof(struct queueInfoEnt, numSSUSP), queue_integer},
+    [QUEUE_UI_NICE] = {offsetof(struct queueInfoEnt, nice), queue_short},
+    [QUEUE_UI_HOSTS] = {offsetof(struct queueInfoEnt, hostList), queue_string},
+    [QUEUE_UI_RES_REQ] = {offsetof(struct queueInfoEnt, resReq), queue_string},
+    [QUEUE_UI_MAX_CORELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CORE]), queue_nonnegative_limit},
+    [QUEUE_UI_MAX_CPULIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_CPU]), queue_nonnegative_limit},
+    [QUEUE_UI_DEFAULT_CPULIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_CPU]), queue_nonnegative_limit},
+    [QUEUE_UI_MAX_DATALIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_DATA]), queue_limit},
+    [QUEUE_UI_DEFAULT_DATALIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_DATA]), queue_limit},
+    [QUEUE_UI_MAX_FILELIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_FSIZE]), queue_limit},
+    [QUEUE_UI_MAX_MEMLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_RSS]), queue_limit},
+    [QUEUE_UI_DEFAULT_MEMLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_RSS]), queue_limit},
+    [QUEUE_UI_MAX_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_PROCESS]), queue_limit},
+    [QUEUE_UI_DEFAULT_PROCESSLIMIT] = {offsetof(struct queueInfoEnt, defLimits[LSF_RLIMIT_PROCESS]), queue_limit},
+    [QUEUE_UI_MAX_STACKLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_STACK]), queue_limit},
+    [QUEUE_UI_MAX_SWAPLIMIT] = {offsetof(struct queueInfoEnt, rLimits[LSF_RLIMIT_SWAP]), queue_limit},
+    [QUEUE_UI_MAX_TASKLIMIT] = {offsetof(struct queueInfoEnt, procLimit), queue_limit},
+    [QUEUE_UI_MIN_TASKLIMIT] = {offsetof(struct queueInfoEnt, minProcLimit), queue_limit},
+    [QUEUE_UI_DEFAULT_TASKLIMIT] = {offsetof(struct queueInfoEnt, defProcLimit), queue_limit},
+};
+
+static const char *
+queueFieldValue(struct queueInfoEnt *queue, int index, char *buf, size_t buflen)
+{
+    return queue_getters[index].get((char *)queue + queue_getters[index].offset,
+                                    buf, buflen);
+}
+
+static void
+prtQueuesO(int numQueues, struct queueInfoEnt *queueInfo,
+           const struct fmt_request *request)
+{
+    cJSON *records = jsonflag ? cJSON_CreateArray() : NULL;
+    cJSON *record = NULL;
+    char value[MAXLINELEN];
+    int i, j;
+
+    if (jsonflag && !records) exit(-1);
+    if (!jsonflag && !noheader)
+        fmt_output_print_header(stdout, request);
+    for (i = 0; i < numQueues; i++) {
+        if (jsonflag) {
+            record = cJSON_CreateObject();
+            if (!record) { cJSON_Delete(records); exit(-1); }
+            cJSON_AddItemToArray(records, record);
+        }
+        for (j = 0; j < request->num_columns; j++) {
+            const char *fieldValue;
+
+            fieldValue = queueFieldValue(&queueInfo[i], request->columns[j].ui_index,
+                                         value, sizeof(value));
+            if (jsonflag) {
+                if (fmt_json_value(record, request, j, fieldValue) < 0) {
+                    cJSON_Delete(records);
+                    exit(-1);
+                }
+            } else fmt_output_print_value(stdout, request, j, fieldValue);
+        }
+        if (!jsonflag) fmt_output_print_eol(stdout);
+    }
+
+    if (jsonflag && fmt_json_print(stdout, "bqueues", "QUEUES", records) < 0)
+        exit(-1);
 }
 
 static void
@@ -569,14 +807,13 @@ prtQueuesShort(int numQueues, struct queueInfoEnt *queueInfo)
 {
     struct queueInfoEnt *qp;
     char statusStr[64];
-    char first = FALSE;
     int i;
     char userJobLimit[MAX_CHARLEN],
         procJobLimit[MAX_CHARLEN],
         hostJobLimit[MAX_CHARLEN];
     char maxJobs[MAX_CHARLEN];
 
-    if( !first ) {
+    if (!noheader) {
         prtWord(QUEUE_NAME_LENGTH, I18N_QUEUE__NAME, 0);
         prtWord(QUEUE_PRIO_LENGTH, I18N_PRIO, 1);
         prtWord(QUEUE_STATUS_LENGTH, I18N_STATUS, 0);
@@ -593,7 +830,6 @@ prtQueuesShort(int numQueues, struct queueInfoEnt *queueInfo)
         prtWord(QUEUE_RUN_LENGTH,   I18N_RUN,   -1);
         prtWord(QUEUE_SUSP_LENGTH,  I18N_SUSP,  -1);
         printf("\n");
-        first = TRUE;
     }
 
     for ( i=0; i<numQueues; i++) {

@@ -32,7 +32,49 @@ extern int errno;
 extern void copyJUsage(struct jRusage *to, struct jRusage *from);
 extern int _lsb_recvtimeout;
 
-static int mbdSock = -1;
+static __thread int mbdSock = -1;
+/* An empty schema is valid for a compact JOBID-only session. */
+static __thread int compactJobOutput;
+static __thread struct output_schema sessionSchema;
+static __thread int jobInfoRemaining;
+
+static void
+updateJobInfoRemaining(int *more)
+{
+    if (jobInfoRemaining > 0)
+        jobInfoRemaining--;
+    if (more)
+        *more = jobInfoRemaining;
+}
+
+static struct jobInfoEnt *
+readCompactJobOutput(char *buffer, struct LSFHeader *hdr, int *more)
+{
+    static __thread struct jobInfoEnt compactJob;
+    XDR xdrs = {0};
+
+    xdrs.x_op = XDR_FREE;
+    xdr_o_jobOutputRow(&xdrs, &compactJob, &sessionSchema);
+    memset(&compactJob, 0, sizeof(compactJob));
+    if (!hdr)
+        return NULL;
+    if (!buffer || !hdr->length) {
+        lsberrno = LSBE_XDR;
+        return NULL;
+    }
+
+    xdrmem_create(&xdrs, buffer, XDR_DECODE_SIZE_(hdr->length), XDR_DECODE);
+    if (!xdr_o_jobOutputRow(&xdrs, &compactJob, &sessionSchema) ||
+        XDR_GETPOS(&xdrs) != hdr->length) {
+        xdr_destroy(&xdrs);
+        lsberrno = LSBE_XDR;
+        return NULL;
+    }
+    xdr_destroy(&xdrs);
+
+    updateJobInfoRemaining(more);
+    return &compactJob;
+}
 
 int
 lsb_openjobinfo (LS_LONG_INT jobId, char *jobName, char *userName,
@@ -52,16 +94,30 @@ struct jobInfoHead *
 lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
                  char *queueName, char *hostName, int options)
 {
+    return lsb_openjobinfo_a_fmt(jobId, jobName, userName, queueName,
+                                    hostName, options, NULL);
+}
+
+struct jobInfoHead *
+lsb_openjobinfo_a_fmt(LS_LONG_INT jobId, char *jobName, char *userName,
+                         char *queueName, char *hostName, int options,
+                         const struct output_schema *schema)
+{
     static __thread int first = TRUE;
     static __thread struct jobInfoReq jobInfoReq;
     static __thread struct jobInfoHead jobInfoHead;
     mbdReqType mbdReqtype;
     XDR xdrs, xdrs2;
-    char request_buf[MSGSIZE];
+    char *request_buf = NULL;
     char *reply_buf, *clusterName = NULL;
-    int cc, aa;
+    int cc, aa, useOutput = schema != NULL;
+    size_t requestSize;
     struct LSFHeader hdr;
     char lsfUserName[MAXLINELEN];
+    struct jobOutputHead head = {&jobInfoHead, {0}};
+    if (compactJobOutput || mbdSock >= 0)
+        lsb_closejobinfo();
+    jobInfoRemaining = 0;
     if (first) {
         if (   !(jobInfoReq.jobName  = (char *) malloc(MAX_CMD_DESC_LEN))
             || !(jobInfoReq.queue    = (char *) malloc(MAX_LSB_NAME_LEN))
@@ -153,16 +209,32 @@ lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
 	return(NULL);
     }
     jobInfoReq.jobId = jobId;
+    if (schema) {
+        jobInfoReq.schema = *schema;
+        if (options & JGRP_ARRAY_INFO)
+            output_add(&jobInfoReq.schema, JOB_OUTPUT_ARRAY_INFO);
+    }
 
+    requestSize = (size_t)MSGSIZE + sizeof(struct output_schema);
+    request_buf = malloc(requestSize);
+    if (!request_buf) {
+        lsberrno = LSBE_NO_MEM;
+        return(NULL);
+    }
 
-    mbdReqtype = BATCH_JOB_INFO;
-    xdrmem_create(&xdrs, request_buf, MSGSIZE, XDR_ENCODE);
+    mbdReqtype = useOutput ? BATCH_OUTPUT : BATCH_JOB_INFO;
+    xdrmem_create(&xdrs, request_buf, (u_int)requestSize, XDR_ENCODE);
 
+    initLSFHeader_(&hdr);
     hdr.opCode = mbdReqtype;
-    TIMEIT(1, (aa = xdr_encodeMsg(&xdrs, (char *) &jobInfoReq , &hdr,
+    hdr.reserved = useOutput ? OUTPUT_JOB : 0;
+    TIMEIT(1, (aa = xdr_encodeMsg(&xdrs,
+                           (char *) &jobInfoReq, &hdr,
                            xdr_jobInfoReq, 0, NULL)), "xdr_encodeMsg");
     if (aa == FALSE) {
         lsberrno = LSBE_XDR;
+        xdr_destroy(&xdrs);
+        free(request_buf);
         return(NULL);
     }
 
@@ -172,10 +244,12 @@ lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
                     &reply_buf, &hdr, &mbdSock, NULL, NULL)), "callmbd");
     if (cc  == -1) {
         xdr_destroy(&xdrs);
+	free(request_buf);
 	return (NULL);
     }
 
     xdr_destroy(&xdrs);
+    free(request_buf);
 
 
 
@@ -184,7 +258,11 @@ lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
 
 
 	xdrmem_create(&xdrs2, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-	if (! xdr_jobInfoHead (&xdrs2, &jobInfoHead, &hdr)) {
+	if (!(useOutput ? xdr_o_jobOutputHead(&xdrs2, &head, &hdr) :
+              xdr_jobInfoHead(&xdrs2, &jobInfoHead, &hdr)) ||
+            jobInfoHead.numJobs < 0 ||
+            (useOutput && XDR_GETPOS(&xdrs2) != (u_int)cc)) {
+            lsb_closejobinfo();
 	    lsberrno = LSBE_XDR;
             xdr_destroy(&xdrs2);
 	    if (cc)
@@ -194,11 +272,22 @@ lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
 	xdr_destroy(&xdrs2);
 	if (cc)
 	    free(reply_buf);
+        if (useOutput) {
+            if (!output_contains(&head.schema, &jobInfoReq.schema)) {
+                lsb_closejobinfo();
+                lsberrno = LSBE_OUTPUT_FIELDS;
+                return NULL;
+            }
+            sessionSchema = head.schema;
+            compactJobOutput = TRUE;
+        }
+        jobInfoRemaining = jobInfoHead.numJobs;
         return (&jobInfoHead);
     }
 
     if (cc)
 	free(reply_buf);
+    lsb_closejobinfo();
     return(NULL);
 
 }
@@ -223,9 +312,23 @@ lsb_readjobinfo(int *more)
     TIMEIT(0, (num = readNextPacket(&buffer, _lsb_recvtimeout, &hdr,
 				    mbdSock)), "readNextPacket");
     if (num < 0) {
-	closeSession(mbdSock);
-        lsberrno = LSBE_EOF;
+        int error = lsberrno;
+        lsb_closejobinfo();
+        lsberrno = error;
 	return NULL;
+    }
+
+    if (compactJobOutput) {
+        struct jobInfoEnt *compactInfo;
+
+        compactInfo = readCompactJobOutput(buffer, &hdr, more);
+        free(buffer);
+        if (!compactInfo) {
+            int error = lsberrno;
+            lsb_closejobinfo();
+            lsberrno = error;
+        }
+        return compactInfo;
     }
 
     if (first) {
@@ -419,8 +522,7 @@ lsb_readjobinfo(int *more)
     jobInfo.maxMem = jobInfoReply.maxMem;
     jobInfo.avgMem = jobInfoReply.avgMem;
 
-    if (more)
-	*more = hdr.reserved;
+    updateJobInfoRemaining(more);
 
     return &jobInfo;
 }
@@ -429,7 +531,15 @@ lsb_readjobinfo(int *more)
 void
 lsb_closejobinfo()
 {
-     closeSession(mbdSock);
+     if (mbdSock >= 0)
+         closeSession(mbdSock);
+     mbdSock = -1;
+     jobInfoRemaining = 0;
+     if (compactJobOutput) {
+         readCompactJobOutput(NULL, NULL, NULL);
+         sessionSchema.count = 0;
+         compactJobOutput = FALSE;
+     }
 }
 
 int

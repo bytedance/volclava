@@ -24,10 +24,13 @@
 #include <unistd.h>
 #include <pwd.h>
 #include "cmd.h"
+#include "../../lsf/intlib/outputopts.h"
 #include "../lib/lsb.h"
 #include <netdb.h>
 #include <errno.h>
-#include <cJSON.h>
+#include <math.h>
+#include "../../lsf/intlib/cJSON.h"
+#include "../../lsf/intlib/outfields.h"
 #define NL_SETN 8
 
 
@@ -41,10 +44,7 @@ static void do_options(int, char **, int *, char **, char **,
 static int  skip_job(struct jobInfoEnt *);
 static void displayJobs(struct jobInfoEnt *, struct jobInfoHead *,
                         int, int);
-static void displayO(struct jobInfoEnt *, struct jobInfoHead *,
-                        int, int, char*);
-static cJSON *displayJson(struct jobInfoEnt *, struct jobInfoHead *,
-        int, int, char*);
+static void displayO(struct jobInfoEnt *, const struct fmt_request *, cJSON *);
 
 static LS_LONG_INT *usrJids;
 static int *numJobs;
@@ -52,22 +52,16 @@ static int *numJobs;
 static int numJids;
 static int foundJids;
 
-#define MAX_TIMERSTRLEN         20
-#define MAX_TIMESTRLEN          20
+#define MAX_TIMERSTRLEN         64
+#define MAX_TIMESTRLEN          64
 int uflag = FALSE;
 int Wflag = FALSE;
 int jsonflag = FALSE;
-
-char *fields[] = {
-        "JOBID", "USER", "STAT", "QUEUE", "FROM_HOST", "EXEC_HOST", "JOB_NAME", "SUBMIT_TIME",
-        "PROJ_NAME", "CPU_USED", "MEM", "SWAP", "PIDS", "START_TIME", "FINISH_TIME",
-        "EXIT_CODE", "JOBINDEX", "MAX_MEM", "AVG_MEM"
-};
-#define FIELD_INDEX          19
+static int noheader = FALSE;
 
 static int isLSFAdmin(void);
 static char *Timer2String(float timer);
-static char *Time2String(int timer);
+static char *Time2String(time_t timer);
 static struct config_param securebjobsParams[] =
 {
 # define LSB_SECURE_JOBINFO_USERS 0
@@ -81,7 +75,8 @@ usage (char *cmd)
     fprintf(stderr, I18N_Usage);
 
     fprintf(stderr, \
-": %s [-h] [-V] [-w |-l |-UF] [-a] [-d] [-p] [-s] [-r] [-o] [-json]", cmd);
+": %s [-h] [-V] [-w |-l |-UF] [-a] [-d] [-p] [-s] [-r]"
+" [-o output_format] [-json] [-noheader]", cmd);
 
     if (lsbMode_ == LSB_MODE_BATCH)
         fprintf(stderr, " [-A]\n");
@@ -121,23 +116,27 @@ main (int argc, char **argv)
     LS_LONG_INT jobId;
     int  jobDisplayed = 0;
     float cpuFactor = -1;
+    int normalizeCpu = FALSE;
+    int filterByProject, restrictToOwner;
+    const char *secureUsers;
     char prline[MAXLINELEN];
     char defaultJobName[8] = "/";
     static char lsfUserName[MAXLINELEN];
-    int rc,cc;
-    cJSON *bjobsJson = NULL;
+    int cc;
     cJSON *jobJsonArray = NULL;
     cJSON *jobJsonItem = NULL;
     char jobidStr[MAXLINELEN];
     char *jobInfoErrMsg = NULL;
 
-    int numQueues;
+    int numQueues = 0;
     char **queues = NULL;
     struct queueInfoEnt *queueInfo;
     char *qHost = NULL;
     char *qUser = NULL;
+    const struct output_schema *schema = NULL;
+    struct fmt_request formatRequest = {0};
 
-    rc = _i18n_init ( I18N_CAT_MIN );
+    _i18n_init ( I18N_CAT_MIN );
 
     if (lsb_init(argv[0]) < 0) {
         lsb_perror("lsb_init");
@@ -148,14 +147,27 @@ main (int argc, char **argv)
     TIMEIT(0, do_options(argc, argv, &options, &user, &queue, &host, &jobName, &cpuFactor, &format, &projectName, &fieldName), "do_options");
 
     if (jsonflag) {
-        bjobsJson = cJSON_CreateObject();
         jobJsonArray = cJSON_CreateArray();
-        cJSON_AddStringToObject(bjobsJson, "COMMAND", "bjobs");
+        if (!jobJsonArray) exit(-1);
 
     }
 
     if (format == O_FORMAT) {
+        char errbuf[MAXLINELEN];
 
+        if (fmt_output_parse(fieldName, output_job_fields, OUTPUT_JOB_FIELDS_COUNT,
+                             &formatRequest, errbuf, sizeof(errbuf)) < 0) {
+            fprintf(stderr, "%s\n", errbuf);
+            exit(-1);
+        }
+        normalizeCpu = cpuFactor > 0
+                       && output_has(&formatRequest.schema, JOB_OUTPUT_CPU_USED);
+        if (normalizeCpu) {
+            output_add(&formatRequest.schema, JOB_OUTPUT_STAT);
+            output_add(&formatRequest.schema, JOB_OUTPUT_EXEC_HOST);
+            output_add(&formatRequest.schema, JOB_OUTPUT_HOST_SPEC);
+        }
+        schema = &formatRequest.schema;
     }
 
     if ((format == LONG_FORMAT || format == UF_FORMAT) && (options & PEND_JOB))
@@ -192,14 +204,35 @@ main (int argc, char **argv)
         exit(-1);
     }
 
-    TIMEIT(0, (jInfoH = lsb_openjobinfo_a(jobId,
-                                          jobName,
-                                          user,
-                                          queue,
-                                          host,
-                                          options)), "lsb_openjobinfo_a");
+    filterByProject = numJids == 0 && projectName;
+    secureUsers = securebjobsParams[LSB_SECURE_JOBINFO_USERS].paramValue;
+    restrictToOwner = secureUsers && !strstr(secureUsers, lsfUserName);
+    if (schema) {
+        if (filterByProject)
+            output_add(&formatRequest.schema, JOB_OUTPUT_PROJ_NAME);
+        if (restrictToOwner)
+            output_add(&formatRequest.schema, JOB_OUTPUT_USER);
+    }
 
+    TIMEIT(0, (jInfoH = lsb_openjobinfo_a_fmt(jobId,
+                                                 jobName,
+                                                 user,
+                                                 queue,
+                                                 host,
+                                                 options,
+                                                 schema)),
+           "lsb_openjobinfo_a_fmt");
     if (jInfoH == NULL) {
+        if (format == O_FORMAT && lsberrno == LSBE_PROTOCOL) {
+            fprintf(stderr, "Server version does not support custom output.\n");
+            exit(-1);
+        }
+
+        if (lsberrno == LSBE_OUTPUT_FIELDS || lsberrno == LSBE_REPLY_TOO_LARGE ||
+            lsberrno == LSBE_XDR || lsberrno == LSBE_NO_MEM) {
+            lsb_perror("lsb_openjobinfo");
+            exit(-1);
+        }
 
         if (numJids >= 1) {
             for (i = 0; i < numJids; i++) {
@@ -260,19 +293,15 @@ main (int argc, char **argv)
             exit(-1);
         }
 
-        if (numJids == 0 && projectName) {
-            if (strcmp(job->submit.projectName, projectName) != 0)
-                continue;
-        }
+        if (filterByProject &&
+            (!job->submit.projectName || strcmp(job->submit.projectName, projectName) != 0))
+            continue;
 
         if (numJids > 0)
             if (skip_job(job))
                 continue;
 
-        if ((securebjobsParams[LSB_SECURE_JOBINFO_USERS].paramValue) &&
-            (securebjobsParams[LSB_SECURE_JOBINFO_USERS].paramValue != NULL) &&
-            (strstr(securebjobsParams[LSB_SECURE_JOBINFO_USERS].paramValue,
-                    lsfUserName) == NULL) && (strcmp(lsfUserName,job->user) != 0)) {
+        if (restrictToOwner && (!job->user || strcmp(lsfUserName, job->user) != 0)) {
             if (numJids > 0) {
                 lsberrno = LSBE_NO_JOB;
 
@@ -293,6 +322,10 @@ main (int argc, char **argv)
             continue;
         }
 
+        if (normalizeCpu && job->cpuTime > 0)
+            job->cpuTime = normalizeCpuTime(job->cpuTime,
+                                           getJobHostFactor(job, NULL), cpuFactor);
+
         if (format ==  LONG_FORMAT || format == UF_FORMAT) {
             if (i > 0) {
                 sprintf(prline, "------------------------------------------------------------------------------\n");
@@ -311,15 +344,8 @@ main (int argc, char **argv)
                     displayLong(job, NULL, cpuFactor);
             }
         }
-        else if (format == O_FORMAT) {
-
-            if (jsonflag) {
-                jobJsonItem = displayJson(job, jInfoH, options, format, fieldName);
-                cJSON_AddItemToArray(jobJsonArray, jobJsonItem);
-            } else {
-                displayO(job, jInfoH, options, format, fieldName);
-            }
-        }
+        else if (format == O_FORMAT)
+            displayO(job, &formatRequest, jobJsonArray);
         else
             displayJobs(job, jInfoH, options, format);
 
@@ -370,23 +396,15 @@ main (int argc, char **argv)
 
 
     if (jsonflag) {
-        cJSON_AddNumberToObject(bjobsJson, "JOBS", cJSON_GetArraySize(jobJsonArray));
-        cJSON_AddItemToObject(bjobsJson, "RECORDS", jobJsonArray);
-
-        char *bjobsJsonString = NULL;
-        bjobsJsonString = cJSON_Print(bjobsJson);
-        if (bjobsJsonString == NULL)
-        {
-            fprintf(stderr, "Failed to print bjobs json.\n");
-        }
-        printf("%s\n", bjobsJsonString);
-
-        cJSON_Delete(bjobsJson);
+        if (fmt_json_print(stdout, "bjobs", "JOBS", jobJsonArray) < 0)
+            exit(-1);
     }
 
     if (!jobDisplayed) {
         exit(-1);
     }
+    if (format == O_FORMAT)
+        fmt_output_free(&formatRequest);
     _i18n_end ( ls_catd );
     return(0);
 
@@ -397,7 +415,7 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
             char **host, char **jobName, float *cpuFactor, int *format, char **projectName, char **fieldName)
 {
     extern char *optarg;
-    int cc, Nflag = 0;
+    int cc, Nflag = 0, longOption = FALSE;
     char *norOp = NULL;
 
 
@@ -409,14 +427,19 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
     *jobName = NULL;
     *format = 0;
 
-    while ((cc = getopt(argc, argv, "VladpsrwWgRAhJ:q:u:m:N:P:SU:o:j:")) != EOF) {
+    while ((cc = getopt_output(argc, argv,
+                    "VladpsrwWgRAhJ:q:u:m:N:P:SU:o:")) != EOF) {
         switch (cc) {
+            case OPT_NOHEADER:
+                noheader = TRUE;
+                break;
             case 'w':
                 if (*format == LONG_FORMAT || *format == UF_FORMAT || *format == O_FORMAT )
                     usage(argv[0]);
                 *format = WIDE_FORMAT;
                 break;
             case 'l':
+                longOption = TRUE;
                 if (*format == WIDE_FORMAT || *format == O_FORMAT)
                     usage(argv[0]);
 
@@ -473,6 +496,8 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
                 *projectName = optarg;
                 break;
             case 'W':
+                if (*format == O_FORMAT)
+                    usage(argv[0]);
                 Wflag = TRUE;
                 *format = WIDE_FORMAT;
                 break;
@@ -483,6 +508,7 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
                 if (*format == O_FORMAT)
                     usage(argv[0]);
                 if (strcmp(optarg,"F")==0) {
+                    longOption = TRUE;
                     *format = UF_FORMAT;
                     break;
                 }
@@ -494,18 +520,21 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
                 *format = O_FORMAT;
                 *fieldName = optarg;
                 break;
-            case 'j':
-                // -json to display json format, work with -o option
-                if (strcmp(optarg,"son")==0) {
-                    jsonflag = TRUE;
-                    break;
-                }
-                usage(argv[0]);
+            case OPT_JSON:
+                jsonflag = TRUE;
+                break;
             case 'h':
             default:
                 usage(argv[0]);
         }
     }
+
+    if (noheader && longOption) {
+        fprintf(stderr, "bjobs: -noheader cannot be used with -l or -UF.\n");
+        usage(argv[0]);
+    }
+    if (Nflag)
+        noheader = FALSE;
 
     TIMEIT(1, (numJids = getSpecJobIds (argc, argv, &usrJids, NULL)), "getSpecJobIds");
 
@@ -534,17 +563,19 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
         float *tempPtr;
 
         *options |= DONE_JOB;
-        *format = LONG_FORMAT;
+        if (*format != O_FORMAT)
+            *format = LONG_FORMAT;
         TIMEIT(0, (tempPtr = getCpuFactor (norOp, FALSE)), "getCpuFactor");
         if (tempPtr == NULL)
-            if ((tempPtr = getCpuFactor (norOp, TRUE)) == NULL)
-                if (!isanumber_(norOp)
-                    || (*cpuFactor = atof(norOp)) <= 0) {
-                    fprintf(stderr, (_i18n_msg_get(ls_catd,NL_SETN,1458, "<%s> is neither a host model, nor a host name, nor a CPU factor\n")), norOp); /* catgets  1458  */
-                    exit(-1);
-                }
+            tempPtr = getCpuFactor(norOp, TRUE);
         if (tempPtr)
             *cpuFactor = *tempPtr;
+        else if (isanumber_(norOp))
+            *cpuFactor = atof(norOp);
+        if (!isfinite(*cpuFactor) || *cpuFactor <= 0) {
+            fprintf(stderr, (_i18n_msg_get(ls_catd,NL_SETN,1458, "<%s> is neither a host model, nor a host name, nor a CPU factor\n")), norOp); /* catgets  1458  */
+            exit(-1);
+        }
     }
 
 }
@@ -565,6 +596,7 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
     char *jobName, *pos;
     NAMELIST  *hostList = NULL;
     char tmpBuf[MAXLINELEN];
+    char arrayJobName[MAXLINELEN];
     char osUserName[MAXLINELEN];
 
 
@@ -581,7 +613,7 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
         hostList = lsb_compressStrList(job->exHosts, job->numExHosts);
         if (!hostList) {
 
-            exit(99);
+            exit(-1);
         }
     }
 
@@ -616,19 +648,34 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
 
     if (first) {
         first = FALSE;
-        if (job->jType == JGRP_NODE_ARRAY)
-            printf((_i18n_msg_get(ls_catd,NL_SETN,1459, "JOBID    ARRAY_SPEC  OWNER   NJOBS PEND DONE  RUN EXIT SSUSP USUSP PSUSP\n"))); /* catgets  1459  */
-        else if (options == PEND_JOB) {
-            printf((_i18n_msg_get(ls_catd,NL_SETN,1460, "JOBID   USER    STAT  QUEUE       FROM_HOST      JOB_NAME           SUBMIT_TIME\n"))); /* catgets  1460  */
+        if (job->jType == JGRP_NODE_ARRAY) {
+            if (!noheader)
+                /* catgets 1459 */
+                printf("%s", _i18n_msg_get(ls_catd, NL_SETN, 1459,
+                    "JOBID    ARRAY_SPEC  OWNER   NJOBS"
+                    " PEND DONE  RUN EXIT SSUSP USUSP PSUSP\n"));
+        } else if (options == PEND_JOB) {
+            if (!noheader)
+                /* catgets 1460 */
+                printf("%s", _i18n_msg_get(ls_catd, NL_SETN, 1460,
+                    "JOBID   USER    STAT  QUEUE       FROM_HOST"
+                    "      JOB_NAME           SUBMIT_TIME\n"));
             exechostfmt = "  ";
         } else {
-            printf((_i18n_msg_get(ls_catd,NL_SETN,1461, "JOBID   USER    STAT  QUEUE      FROM_HOST   EXEC_HOST   JOB_NAME   SUBMIT_TIME"))); /* catgets  1461  */
+            if (!noheader) {
+                /* catgets 1461 */
+                printf("%s", _i18n_msg_get(ls_catd, NL_SETN, 1461,
+                    "JOBID   USER    STAT  QUEUE      FROM_HOST"
+                    "   EXEC_HOST   JOB_NAME   SUBMIT_TIME"));
 
-            if (Wflag == TRUE) {
-                printf((_i18n_msg_get(ls_catd,NL_SETN,1462, "  PROJ_NAME CPU_USED MEM SWAP PIDS START_TIME FINISH_TIME"))); /* catgets  1462  */
+                if (Wflag == TRUE) {
+                    /* catgets 1462 */
+                    printf("%s", _i18n_msg_get(ls_catd, NL_SETN, 1462,
+                        "  PROJ_NAME CPU_USED MEM SWAP PIDS"
+                        " START_TIME FINISH_TIME"));
+                }
+                printf("\n");
             }
-
-            printf("\n");
 
             exechostfmt = "%45s%-s\n";
         }
@@ -655,10 +702,11 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
         goto cleanup;
     }
 
-    jobName = submitInfo->jobName;
+    jobName = submitInfo->jobName ? submitInfo->jobName : "-";
     if (LSB_ARRAY_IDX(job->jobId) && (pos = strchr(jobName, '['))) {
-        *pos = '\0';
-        sprintf(jobName, "%s[%d]", jobName, LSB_ARRAY_IDX(job->jobId));
+        snprintf(arrayJobName, sizeof(arrayJobName), "%.*s[%d]",
+                 (int)(pos - jobName), jobName, LSB_ARRAY_IDX(job->jobId));
+        jobName = arrayJobName;
     }
     if (options == PEND_JOB) {
 
@@ -825,7 +873,7 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
 
 
     if ((options & PEND_JOB) &&  IS_PEND(job->status)) {
-        printf(lsb_pendreason(job->numReasons, job->reasonTb, NULL,
+        printf("%s", lsb_pendreason(job->numReasons, job->reasonTb, NULL,
                               loadIndex,
                               job->numLimitDetail,
                               job->limitDetailTb));
@@ -834,11 +882,12 @@ displayJobs (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
 
     if ((options & SUSP_JOB) &&  IS_SUSP(job->status)) {
         if (job->status & JOB_STAT_PSUSP && !(options & PEND_JOB))
-            printf(lsb_pendreason(job->numReasons, job->reasonTb, NULL,
+            printf("%s", lsb_pendreason(job->numReasons, job->reasonTb, NULL,
                                   loadIndex,job->numLimitDetail,
                                   job->limitDetailTb));
         else if (!(job->status & JOB_STAT_PSUSP))
-            printf(lsb_suspreason(job->reasons, job->subreasons, loadIndex));
+            printf("%s", lsb_suspreason(job->reasons, job->subreasons,
+                                        loadIndex));
     }
 
 cleanup:
@@ -847,546 +896,327 @@ cleanup:
 
 }
 
-char *string_upper(char *str) {
-    size_t i;
-    for (i = 0; str[i] != '\0'; i++) {
-        str[i] = toupper((unsigned char)str[i]);
+/* The short host list displays the first consecutive group. */
+static const char *
+job_exec_host(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    const char *host;
+    int count = 1, i;
+    size_t needed;
+
+    if (IS_PEND(job->status))
+        return "-";
+    if (job->numExHosts <= 0 || !job->exHosts)
+        return "-";
+    host = job->exHosts[0];
+    if (!host)
+        return "-";
+    if (job->numExHosts == 1 || !lsbParams[LSB_SHORT_HOSTLIST].paramValue ||
+        strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") != 0)
+        return host;
+
+    for (i = 1; i < job->numExHosts; i++) {
+        if (!job->exHosts[i])
+            continue;
+        if (strcmp(host, job->exHosts[i]) != 0)
+            break;
+        count++;
     }
-    return str;
+    needed = (size_t)snprintf(buf, buflen, "%d*%s", count, host) + 1;
+    if (needed <= buflen)
+        return buf;
+    *allocated = malloc(needed);
+    if (*allocated)
+        snprintf(*allocated, needed, "%d*%s", count, host);
+    return *allocated;
 }
 
-/*
- * display jobs with -o option
- */
+static const char *
+job_job_name(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    const char *name = job->submit.jobName;
+    const char *bracket;
+    size_t base_len, needed, suffix_len;
+    char suffix[32];
+    char *value = buf;
+
+    if (!name)
+        return "-";
+    if (!LSB_ARRAY_IDX(job->jobId) || !(bracket = strchr(name, '[')))
+        return name;
+    base_len = bracket - name;
+    snprintf(suffix, sizeof(suffix), "[%d]", LSB_ARRAY_IDX(job->jobId));
+    suffix_len = strlen(suffix);
+
+    needed = base_len + suffix_len + 1;
+    if (needed > buflen) {
+        value = *allocated = malloc(needed);
+        if (!value)
+            return NULL;
+    }
+    memcpy(value, name, base_len);
+    memcpy(value + base_len, suffix, suffix_len + 1);
+    return value;
+}
+
+static const char *
+job_pids(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    size_t used = 0;
+    char *value;
+    int i;
+
+    if (job->runRusage.npids <= 0 || !job->runRusage.pidInfo)
+        return "-";
+
+    for (i = 0; i < job->runRusage.npids; i++) {
+        size_t remaining = used < buflen ? buflen - used : 0;
+
+        used += snprintf(remaining ? buf + used : NULL, remaining, "%s%d",
+                         i > 0 ? "," : "", job->runRusage.pidInfo[i].pid);
+    }
+    if (used < buflen)
+        return buf;
+
+    buflen = used + 1;
+    value = *allocated = malloc(buflen);
+    if (!value)
+        return NULL;
+    used = 0;
+    for (i = 0; i < job->runRusage.npids; i++) {
+        used += snprintf(value + used, buflen - used, "%s%d",
+                         i > 0 ? "," : "", job->runRusage.pidInfo[i].pid);
+    }
+    return value;
+}
+
+static const char *
+usageValue(double value, int precision, const char *unit, char *buf, size_t buflen)
+{
+    char number[64], *end;
+    snprintf(number, sizeof(number), "%.*f", precision, value);
+    if (precision) {
+        end = number + strlen(number);
+        while (end > number && end[-1] == '0')
+            end--;
+        if (end > number && end[-1] == '.')
+            end--;
+        *end = '\0';
+    }
+    snprintf(buf, buflen, "%s %s", number, unit);
+    return buf;
+}
+
+static const char *
+runtimeMemory(int kb, char *buf, size_t buflen)
+{
+    static const char *const units[] = {"Kbytes", "Mbytes", "Gbytes", "Tbytes"};
+    double value = kb;
+    int unit = 0;
+    if (kb <= 0)
+        return "-";
+    while (value >= 1024 && unit < 3) {
+        value /= 1024;
+        unit++;
+    }
+    return usageValue(value, unit ? 2 : 0, units[unit], buf, buflen);
+}
+
+static const char *
+summaryMemory(int kb, char *buf, size_t buflen)
+{
+    if (kb <= 0)
+        return "-";
+    if (kb > 1024)
+        snprintf(buf, buflen, "%d Mbytes", kb / 1024);
+    else
+        snprintf(buf, buflen, "%d Kbytes", kb);
+    return buf;
+}
+
+static const char *
+job_jobid(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    snprintf(buf, buflen, "%d", LSB_ARRAY_JOBID(job->jobId));
+    return buf;
+}
+
+static const char *
+job_jobindex(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    snprintf(buf, buflen, "%d", LSB_ARRAY_IDX(job->jobId));
+    return buf;
+}
+
+static const char *
+job_user(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    if (!job->user)
+        return "-";
+    return getOSUserName_(job->user, buf, buflen) == 0 ? buf : job->user;
+}
+
+static const char *
+job_stat(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return get_status(job);
+}
+
+static const char *
+job_queue(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->submit.queue ? job->submit.queue : "-";
+}
+
+static const char *
+job_from_host(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->fromHost ? job->fromHost : "-";
+}
+
+static const char *
+job_submit_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->submitTime > 0
+           ? _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M, &job->submitTime) : "-";
+}
+
+static const char *
+job_proj_name(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->submit.projectName ? job->submit.projectName : "-";
+}
+
+static const char *
+job_cpu_used(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    double cpu = job->cpuTime;
+    if (!isfinite(cpu) || cpu <= 0)
+        return "-";
+    return usageValue(cpu, 1, "second(s)", buf, buflen);
+}
+
+static const char *
+job_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return runtimeMemory(job->runRusage.mem, buf, buflen);
+}
+
+static const char *
+job_max_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return summaryMemory(job->maxMem, buf, buflen);
+}
+
+static const char *
+job_swap(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return runtimeMemory(job->runRusage.swap, buf, buflen);
+}
+
+static const char *
+job_start_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->startTime > 0 ? Time2String(job->startTime) : "-";
+}
+
+static const char *
+job_finish_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return job->endTime > 0 ? Time2String(job->endTime) : "-";
+}
+
+static const char *
+job_exit_code(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    if (IS_FINISH(job->status)) {
+        LS_WAIT_T wStatus;
+        LS_STATUS(wStatus) = job->exitStatus;
+        /* Keep upstream semantics pending a separate signal-exit decision. */
+        snprintf(buf, buflen, "%d", WEXITSTATUS(wStatus));
+    } else {
+        snprintf(buf, buflen, "-");
+    }
+    return buf;
+}
+
+static const char *
+job_avg_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
+{
+    return summaryMemory(job->avgMem, buf, buflen);
+}
+
+static const char *(*const job_getters[OUTPUT_JOB_FIELDS_COUNT])(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated) = {
+    [JOB_UI_JOBID] = job_jobid,
+    [JOB_UI_JOBINDEX] = job_jobindex,
+    [JOB_UI_USER] = job_user,
+    [JOB_UI_STAT] = job_stat,
+    [JOB_UI_QUEUE] = job_queue,
+    [JOB_UI_FROM_HOST] = job_from_host,
+    [JOB_UI_EXEC_HOST] = job_exec_host,
+    [JOB_UI_JOB_NAME] = job_job_name,
+    [JOB_UI_SUBMIT_TIME] = job_submit_time,
+    [JOB_UI_PROJ_NAME] = job_proj_name,
+    [JOB_UI_CPU_USED] = job_cpu_used,
+    [JOB_UI_MEM] = job_mem,
+    [JOB_UI_SWAP] = job_swap,
+    [JOB_UI_MAX_MEM] = job_max_mem,
+    [JOB_UI_AVG_MEM] = job_avg_mem,
+    [JOB_UI_PIDS] = job_pids,
+    [JOB_UI_START_TIME] = job_start_time,
+    [JOB_UI_FINISH_TIME] = job_finish_time,
+    [JOB_UI_EXIT_CODE] = job_exit_code,
+};
+
 static void
-displayO (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
-             int options, int format, char *fieldName)
+displayO(struct jobInfoEnt *job, const struct fmt_request *request, cJSON *records)
 {
-    char *fName = "displayO";
-    struct submit *submitInfo;
-    static char first = TRUE;
-    char *status;
-    char subtime[64], donetime[64];
-    static struct loadIndexLog *loadIndex = NULL;
-    char *exec_host = "";
-    char *jobName, *pos;
-    NAMELIST  *hostList = NULL;
-    char tmpBuf[MAXLINELEN];
-    char osUserName[MAXLINELEN];
+    static int first = TRUE;
+    cJSON *record = NULL;
+    char value[MAXLINELEN];
+    int i;
 
-    int                 i = 0;
-
-    char *customizedFields[FIELD_INDEX] = {NULL};
-    char *customizedField = NULL;
-    char fieldNameCopy[MAXLINELEN];
-    char header[MAXLINELEN] = "";
-    int j = 0;
-    int k = 0;
-    int verifiedField = 0;
-    char *delimiter = "";
-
-    // TODO take field split out as a separate function
-    strncpy(fieldNameCopy, fieldName, MAXLINELEN - 1);
-    fieldNameCopy[MAXLINELEN - 1] = '\0';
-    customizedField = strtok(fieldNameCopy, " ");
-
-    while (customizedField != NULL) {
-        customizedFields[j] = string_upper(customizedField);
-
-        verifiedField = 0;
-        for (k=0; k<FIELD_INDEX; k++) {
-            if ( strcmp(customizedFields[j], fields[k]) == 0 ) {
-                verifiedField = 1;
-                break;
-            }
-        }
-
-        if (verifiedField == 0) {
-//            fprintf(stderr, "Invalid field specs %s\n", customizedField);
-            fprintf(stderr, "<%s> in the format string is not a valid field name.\n", customizedField);
-            exit(99);
-        }
-
-        sprintf(tmpBuf, "%s%s", delimiter, customizedFields[j]);
-        strcat(header, tmpBuf);
-        delimiter = " ";
-
-        j++;
-        customizedField = strtok(NULL, " ");
-
-    }
-    strcat(header, "\n");
-
-
-    if (getOSUserName_(job->user, osUserName, MAXLINELEN) != 0) {
-        strncpy(osUserName, job->user, MAXLINELEN);
-        osUserName[MAXLINELEN - 1] = '\0';
-    }
-
-    if (lsbParams[LSB_SHORT_HOSTLIST].paramValue && job->numExHosts > 1
-        && strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") == 0 ) {
-        hostList = lsb_compressStrList(job->exHosts, job->numExHosts);
-        if (!hostList) {
-
-            exit(99);
-        }
-    }
-
-
-    if (loadIndex == NULL)
-        loadIndex = initLoadIndex();
-
-    submitInfo = &job->submit;
-    status = get_status(job);
-
-    strcpy(subtime, _i18n_ctime( ls_catd, CTIME_FORMAT_b_d_H_M, &job->submitTime));
-    if (IS_FINISH (job->status))
-        strcpy(donetime, _i18n_ctime( ls_catd, CTIME_FORMAT_b_d_H_M, &(job->endTime)));
-    else
-        strcpy(donetime, "      ");
-
-    if (IS_PEND(job->status))
-        exec_host = "-";
-    else if ( job->numExHosts == 0)
-        exec_host = "   -   ";
-    else
-    {
-
-        if (lsbParams[LSB_SHORT_HOSTLIST].paramValue && job->numExHosts > 1
-            && strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") == 0 ) {
-            sprintf(tmpBuf, "%d*%s", hostList->counter[0], hostList->names[0]);
-            exec_host = tmpBuf;
-        }
-        else
-            exec_host = job->exHosts[0];
-    }
-
-    if (first) {
+    if (records) {
+        record = cJSON_CreateObject();
+        if (!record)
+            goto noMemory;
+        cJSON_AddItemToArray(records, record);
+    } else if (first) {
         first = FALSE;
-        printf((_i18n_msg_get(ls_catd,NL_SETN,1461, header))); /* catgets  1461  */
+        if (!noheader)
+            fmt_output_print_header(stdout, request);
     }
 
-    jobName = submitInfo->jobName;
-    if (LSB_ARRAY_IDX(job->jobId) && (pos = strchr(jobName, '['))) {
-        *pos = '\0';
-        sprintf(jobName, "%s[%d]", jobName, LSB_ARRAY_IDX(job->jobId));
-    }
+    for (i = 0; i < request->num_columns; i++) {
+        int index = request->columns[i].ui_index;
+        char *allocated = NULL;
+        const char *fieldValue;
+        int result = 0;
 
-    delimiter = "";
-    for( j=0 ; j<FIELD_INDEX && customizedFields[j] != NULL && strlen(customizedFields[j]) > 0; j++ ){
-        if ( j > 0) {
-            delimiter = " ";
-        }
-
-        if ( strcmp(customizedFields[j], "JOBID") == 0 ) {
-            printf("%s%d", delimiter, LSB_ARRAY_JOBID(job->jobId));
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "USER") == 0 ) {
-            printf("%s%s", delimiter,  osUserName);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "STAT") == 0 ) {
-            printf("%s%s", delimiter,  status);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "QUEUE") == 0 ) {
-            printf("%s%s", delimiter,  submitInfo->queue);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "FROM_HOST") == 0 ) {
-            printf("%s%s", delimiter,  job->fromHost);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "EXEC_HOST") == 0 ) {
-            printf("%s%s", delimiter,  exec_host);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "JOB_NAME") == 0 ) {
-            printf("%s%s", delimiter,  jobName);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "SUBMIT_TIME") == 0 ) {
-            printf("%s%s", delimiter,  subtime);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "PROJ_NAME") == 0 ) {
-            printf("%s%s", delimiter,  job->submit.projectName);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "CPU_USED") == 0 ) {
-            float cpuTime=0;
-
-            if (job->cpuTime > 0) {
-                cpuTime = job->cpuTime;
-            }
-            else {
-                cpuTime = job->runRusage.utime + job->runRusage.stime;
-            }
-            printf("%s%s", delimiter,  Timer2String(cpuTime));
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "MEM") == 0 ) {
-            printf("%s%d", delimiter,  ((job->runRusage.mem >0)?job->runRusage.mem :0));
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "SWAP") == 0 ) {
-            printf("%s%d", delimiter,  ((job->runRusage.swap>0)?job->runRusage.swap:0));
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "MAX_MEM") == 0 ) {
-            if (job->maxMem > 0) {
-                if (job->maxMem > 1024)
-                    printf("%s%d Mbytes", delimiter, job->maxMem/1024);
-                else
-                    printf("%s%d Kbytes", delimiter, job->maxMem);
-            } else
-                printf("%s-", delimiter);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "AVG_MEM") == 0 ) {
-            if (job->avgMem > 0) {
-                if (job->avgMem > 1024)
-                    printf("%s%d Mbytes", delimiter, job->avgMem/1024);
-                else
-                    printf("%s%d Kbytes", delimiter, job->avgMem);
-            } else
-                printf("%s-", delimiter);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "PIDS") == 0 ) {
-            if (job->runRusage.npids) {
-                printf("%s", delimiter);
-                for (i = 0; i < job->runRusage.npids; i++) {
-                    if (i == 0) {
-                        printf("%d",job->runRusage.pidInfo[i].pid);
-                    } else {
-                        printf(",%d",job->runRusage.pidInfo[i].pid);
-                    }
-                }
-            } else {
-                printf("%s-", delimiter);
-            }
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "START_TIME") == 0 ) {
-            if (job->startTime == 0)
-                printf("%s-", delimiter);
-            else
-                printf("%s%s", delimiter,Time2String(job->startTime));
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "FINISH_TIME") == 0 ) {
-            if (job->endTime == 0) {
-                printf("%s-", delimiter);
-            } else {
-                printf("%s%s", delimiter, Time2String(job->endTime));
-            }
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "EXIT_CODE") == 0 ) {
-            if (IS_FINISH(job->status)) {
-                LS_WAIT_T wStatus;
-                LS_STATUS(wStatus) = job->exitStatus;
-                printf("%s%d", delimiter, WEXITSTATUS(wStatus));
-            } else {
-                printf("%s-", delimiter);
-            }
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "JOBINDEX") == 0 ) {
-            printf("%s%d", delimiter, LSB_ARRAY_IDX(job->jobId));
-            continue;
-        }
-    }
-    printf("\n");
-
-    return;
-}
-
-/*
- * display jobs in json format, in conjunction with -o option.
- */
-cJSON
-*displayJson (struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
-        int options, int format, char *fieldName)
-{
-    char *fName = "displayJson";
-    struct submit *submitInfo;
-    char *status;
-    char subtime[64], donetime[64];
-    static struct loadIndexLog *loadIndex = NULL;
-    char *exec_host = "";
-    char *jobName, *pos;
-    NAMELIST  *hostList = NULL;
-    char tmpBuf[MAXLINELEN];
-    char osUserName[MAXLINELEN];
-
-
-    int                 i = 0;
-
-    char *customizedFields[FIELD_INDEX] = {NULL};
-    char *customizedField = NULL;
-    char *customizedFieldUpper = NULL;
-    char fieldNameCopy[MAXLINELEN];
-    int j = 0;
-    int k = 0;
-    int l;
-    int verifiedField = 0;
-    int duplicatedField = 0;
-    char jobIdStr[MAXLINELEN];
-    char jobMemStr[MAXLINELEN];
-    char jobSwapStr[MAXLINELEN];
-    char jobMaxMemStr[MAXLINELEN];
-    char jobAvgMemStr[MAXLINELEN];
-
-    cJSON *jobItem = cJSON_CreateObject();
-
-    // TODO take field split out as a separate function
-    strncpy(fieldNameCopy, fieldName, MAXLINELEN - 1);
-    fieldNameCopy[MAXLINELEN - 1] = '\0';
-    customizedField = strtok(fieldNameCopy, " ");
-
-    while (customizedField != NULL) {
-        customizedFieldUpper = string_upper(customizedField);
-        duplicatedField = 0;
-        for( l=0 ; l < j; l++ ){
-            if ( strcmp(customizedFields[l], customizedFieldUpper) == 0 ) {
-                duplicatedField = 1;
-                break;
-            }
-        }
-
-        if (duplicatedField == 1) {
-            customizedField = strtok(NULL, " ");
-            continue;
-        }
-
-        customizedFields[j] = customizedFieldUpper;
-
-        verifiedField = 0;
-        for (k=0; k<FIELD_INDEX; k++) {
-            if ( strcmp(customizedFields[j], fields[k]) == 0 ) {
-                verifiedField = 1;
-                break;
-            }
-        }
-
-        if (verifiedField == 0) {
-            fprintf(stderr, "<%s> in the format string is not a valid field name.\n", customizedField);
-            exit(99);
-        }
-
-        j++;
-        customizedField = strtok(NULL, " ");
-
-    }
-
-
-    if (getOSUserName_(job->user, osUserName, MAXLINELEN) != 0) {
-        strncpy(osUserName, job->user, MAXLINELEN);
-        osUserName[MAXLINELEN - 1] = '\0';
-    }
-
-    if (lsbParams[LSB_SHORT_HOSTLIST].paramValue && job->numExHosts > 1
-        && strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") == 0 ) {
-        hostList = lsb_compressStrList(job->exHosts, job->numExHosts);
-        if (!hostList) {
-
-            exit(99);
-        }
-    }
-
-
-    if (loadIndex == NULL)
-        loadIndex = initLoadIndex();
-
-    submitInfo = &job->submit;
-    status = get_status(job);
-
-    strcpy(subtime, _i18n_ctime( ls_catd, CTIME_FORMAT_b_d_H_M, &job->submitTime));
-    if (IS_FINISH (job->status))
-        strcpy(donetime, _i18n_ctime( ls_catd, CTIME_FORMAT_b_d_H_M, &(job->endTime)));
-    else
-        strcpy(donetime, "      ");
-
-    if (IS_PEND(job->status))
-        exec_host = "";
-    else if ( job->numExHosts == 0)
-        exec_host = "   -   ";
-    else
-    {
-
-        if (lsbParams[LSB_SHORT_HOSTLIST].paramValue && job->numExHosts > 1
-            && strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") == 0 ) {
-            sprintf(tmpBuf, "%d*%s", hostList->counter[0], hostList->names[0]);
-            exec_host = tmpBuf;
-        }
+        /* Preserve the empty JSON execution host for pending jobs. */
+        if (record && index == JOB_UI_EXEC_HOST && IS_PEND(job->status))
+            fieldValue = "";
         else
-            exec_host = job->exHosts[0];
+            fieldValue = job_getters[index](job, value, sizeof(value), &allocated);
+        if (!fieldValue)
+            goto noMemory;
+        if (record)
+            result = fmt_json_value(record, request, i, fieldValue);
+        else
+            fmt_output_print_value(stdout, request, i, fieldValue);
+        free(allocated);
+        if (result < 0)
+            goto noMemory;
     }
+    if (!record)
+        fmt_output_print_eol(stdout);
+    return;
 
-    jobName = submitInfo->jobName;
-    if (LSB_ARRAY_IDX(job->jobId) && (pos = strchr(jobName, '['))) {
-        *pos = '\0';
-        sprintf(jobName, "%s[%d]", jobName, LSB_ARRAY_IDX(job->jobId));
-    }
-
-    for( j=0 ; j<FIELD_INDEX && customizedFields[j] != NULL && strlen(customizedFields[j]) > 0; j++ ){
-
-        if ( strcmp(customizedFields[j], "JOBID") == 0 ) {
-            sprintf(jobIdStr, "%d", LSB_ARRAY_JOBID(job->jobId));
-            cJSON_AddStringToObject(jobItem, "JOBID", jobIdStr);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "USER") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "USER", osUserName);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "STAT") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "STAT", status);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "QUEUE") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "QUEUE", submitInfo->queue);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "FROM_HOST") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "FROM_HOST", job->fromHost);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "EXEC_HOST") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "EXEC_HOST", exec_host);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "JOB_NAME") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "JOB_NAME", jobName);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "SUBMIT_TIME") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "SUBMIT_TIME", subtime);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "PROJ_NAME") == 0 ) {
-            cJSON_AddStringToObject(jobItem, "PROJ_NAME", job->submit.projectName);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "CPU_USED") == 0 ) {
-            float cpuTime=0;
-
-            if (job->cpuTime > 0) {
-                cpuTime = job->cpuTime;
-            }
-            else {
-                cpuTime = job->runRusage.utime + job->runRusage.stime;
-            }
-            cJSON_AddStringToObject(jobItem, "CPU_USED", Timer2String(cpuTime));
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "MEM") == 0 ) {
-            sprintf(jobMemStr, "%d", ((job->runRusage.mem >0)?job->runRusage.mem :0));
-            cJSON_AddStringToObject(jobItem, "MEM", jobMemStr);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "SWAP") == 0 ) {
-            sprintf(jobSwapStr, "%d", ((job->runRusage.swap>0)?job->runRusage.swap:0));
-            cJSON_AddStringToObject(jobItem, "SWAP", jobSwapStr);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "MAX_MEM") == 0 ) {
-            if (job->maxMem > 0) {
-                if (job->maxMem > 1024)
-                    sprintf(jobMaxMemStr, "%d Mbytes", job->maxMem/1024);
-                else
-                    sprintf(jobMaxMemStr, "%d Kbytes", job->maxMem);
-            } else
-                sprintf(jobMaxMemStr, "-");
-            cJSON_AddStringToObject(jobItem, "MAX_MEM", jobMaxMemStr);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "AVG_MEM") == 0 ) {
-            if (job->avgMem > 0) {
-                if (job->avgMem > 1024)
-                    sprintf(jobAvgMemStr, "%d Mbytes", job->avgMem/1024);
-                else
-                    sprintf(jobAvgMemStr, "%d Kbytes", job->avgMem);
-            } else
-                sprintf(jobAvgMemStr, "-");
-            cJSON_AddStringToObject(jobItem, "AVG_MEM", jobAvgMemStr);
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "PIDS") == 0 ) {
-            char pids[MAXLINELEN];
-
-            if (job->runRusage.npids) {
-                for (i = 0; i < job->runRusage.npids; i++) {
-                    if (i == 0) {
-                        sprintf(tmpBuf, "%d", job->runRusage.pidInfo[i].pid);
-                        strcat(pids, tmpBuf);
-                    } else {
-                        sprintf(tmpBuf, ",%d", job->runRusage.pidInfo[i].pid);
-                        strcat(pids, tmpBuf);
-                    }
-                }
-                cJSON_AddStringToObject(jobItem, "PIDS", pids);
-            } else {
-                cJSON_AddStringToObject(jobItem, "PIDS", "-");
-            }
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "START_TIME") == 0 ) {
-            if (job->startTime == 0)
-                cJSON_AddStringToObject(jobItem, "START_TIME", "-");
-            else
-                cJSON_AddStringToObject(jobItem, "START_TIME", Time2String(job->startTime));
-            continue;
-        }
-
-        if ( strcmp(customizedFields[j], "FINISH_TIME") == 0 ) {
-            if (job->endTime == 0) {
-                cJSON_AddStringToObject(jobItem, "FINISH_TIME", "-");
-            } else {
-                cJSON_AddStringToObject(jobItem, "FINISH_TIME", Time2String(job->endTime));
-            }
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "EXIT_CODE") == 0 ) {
-            char exitCodeStr[16];
-            if (IS_FINISH(job->status)) {
-                LS_WAIT_T wStatus;
-                LS_STATUS(wStatus) = job->exitStatus;
-                sprintf(exitCodeStr, "%d", WEXITSTATUS(wStatus));
-            } else {
-                strcpy(exitCodeStr, "-");
-            }
-            cJSON_AddStringToObject(jobItem, "EXIT_CODE", exitCodeStr);
-            continue;
-        }
-        if ( strcmp(customizedFields[j], "JOBINDEX") == 0 ) {
-            char jobIdxStr[16];
-            sprintf(jobIdxStr, "%d", LSB_ARRAY_IDX(job->jobId));
-            cJSON_AddStringToObject(jobItem, "JOBINDEX", jobIdxStr);
-            continue;
-        }
-    }
-
-    return jobItem;
+noMemory:
+    cJSON_Delete(records);
+    lsberrno = LSBE_NO_MEM;
+    lsb_perror("bjobs -o");
+    exit(-1);
 }
 
 static int
@@ -1457,38 +1287,35 @@ static char *
 Timer2String(float timer)
 {
     static char TimerStr[MAX_TIMERSTRLEN];
-    int         Hour, Minute, Second, Point, Time;
+    double time = timer;
 
-    Point   = timer*100.0;
-    Point   = Point%100;
-    Time    = timer;
-    Hour    = Time/3600;
-    Minute  = (Time%3600)/60;
-    Second  = (Time%3600)%60;
-    sprintf(TimerStr,"%03d:%02d:%02d.%02d",
-            Hour,
-            Minute,
-            Second,
-            Point);
+    if (!isfinite(time) || time < 0)
+        return "-";
+    /* Small normalization factors can exceed the integer seconds range. */
+    snprintf(TimerStr, sizeof(TimerStr), "%03.0f:%02d:%02d.%02d",
+             floor(time / 3600), (int)fmod(floor(time / 60), 60),
+             (int)fmod(floor(time), 60), (int)fmod(time * 100, 100));
     return(TimerStr);
 }
 
 static char *
-Time2String(int timer)
+Time2String(time_t timer)
 {
     static char TimeStr[MAX_TIMESTRLEN];
     struct tm *Time;
-    time_t tempTime;
 
     memset(TimeStr, '\0', sizeof(TimeStr));
-    tempTime = (time_t) timer;
-    Time = (struct tm *) localtime(&tempTime);
-    sprintf(TimeStr, "%02d/%02d-%02d:%02d:%02d",
-            Time->tm_mon+1,
-            Time->tm_mday,
-            Time->tm_hour,
-            Time->tm_min,
-            Time->tm_sec);
+    Time = localtime(&timer);
+    if (!Time) {
+        snprintf(TimeStr, sizeof(TimeStr), "-");
+        return TimeStr;
+    }
+    snprintf(TimeStr, sizeof(TimeStr), "%02d/%02d-%02d:%02d:%02d",
+             Time->tm_mon+1,
+             Time->tm_mday,
+             Time->tm_hour,
+             Time->tm_min,
+             Time->tm_sec);
 
     return(TimeStr);
 }

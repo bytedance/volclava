@@ -17,6 +17,7 @@
  *
  */
 
+#include <limits.h>
 #include "mbd.h"
 #include "mbd.query.h"
 #include "mbd.fairshare.h"
@@ -105,7 +106,6 @@ static int modifyAJob (struct modifyReq *, struct submitMbdReply *,
 static bool_t isSignificantChange(struct jRusage *, struct jRusage *, float );
 
 static int checkJobMatch(void *, struct jobInfoReq *, char, char, char, struct gData *, struct uData *, char, enum jobSelectType);
-int ensureJobListCapacity(void ***, int, int *, int);
 static bool_t clusterAdminFlag;
 static void setClusterAdmin(bool_t admin);
 static bool_t requestByClusterAdmin(void);
@@ -1213,7 +1213,6 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
     int numJobs = 0;
     int arraysize = 0;
     int singleJob = 0, jobArray = 0;
-    int ret = 0;
     struct  uData *uPtr;
 
     if (jobInfoReq->queue[0] == '\0')
@@ -1250,29 +1249,23 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
 
         if(singleJob){
             if(checkJobMatch(job, jobInfoReq, allqueues, allusers, allhosts, uGrp, uPtr, searchJobName, JOB_TYPE_JDATA)){
-                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
-                if(ret == LSBE_NO_ERROR){
-                    recentJob = job;
-                    joblist[numJobs] = job;
-                    numJobs++;
-                } else {
-                    FREEUP(joblist);
-                    return ret;
-                }
+                joblist = growJobList(joblist, numJobs, &arraysize);
+                if (!joblist)
+                    return LSBE_NO_MEM;
+                recentJob = job;
+                joblist[numJobs] = job;
+                numJobs++;
             }
         } else if(jobArray){
             struct jData *arrayJob = job->nextJob;
             while(arrayJob != NULL){
                 if(checkJobMatch(arrayJob, jobInfoReq, allqueues, allusers, allhosts, uGrp, uPtr, searchJobName, JOB_TYPE_JDATA)){
-                    ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
-                    if(ret == LSBE_NO_ERROR){
-                        recentJob = arrayJob;
-                        joblist[numJobs] = arrayJob;
-                        numJobs++;
-                    } else {
-                        FREEUP(joblist);
-                        return ret;
-                    }
+                    joblist = growJobList(joblist, numJobs, &arraysize);
+                    if (!joblist)
+                        return LSBE_NO_MEM;
+                    recentJob = arrayJob;
+                    joblist[numJobs] = arrayJob;
+                    numJobs++;
                 }
                 arrayJob = arrayJob->nextJob;
             }
@@ -1302,14 +1295,11 @@ selectJobs (struct jobInfoReq *jobInfoReq, struct jData ***jobDataList,
                 if (findLastJob(jobInfoReq->options, jpbw, &recentJob) == FALSE)
                     continue;
 
-                ret = ensureJobListCapacity((void ***)&joblist, numJobs, &arraysize, JOB_TYPE_JDATA);
-                if (ret == LSBE_NO_ERROR) {
-                    joblist[numJobs] = jpbw;
-                    numJobs++;
-                } else {
-                    FREEUP(joblist);
-                    return ret;
-                }
+                joblist = growJobList(joblist, numJobs, &arraysize);
+                if (!joblist)
+                    return LSBE_NO_MEM;
+                joblist[numJobs] = jpbw;
+                numJobs++;
             }
         }
     }
@@ -1562,29 +1552,28 @@ checkJobMatch(void *jobData, struct jobInfoReq *jobInfoReq, char allqueues, char
     return TRUE;
 }
 
-/*
- * Expand the job list array if it cannot hold numJobs jobs.
- */
-int
-ensureJobListCapacity(void ***joblist, int numJobs, int *arraysize, int type)
+/* The selector owns the list and abandons it on allocation failure. */
+void *
+growJobList(void *jobs, int count, int *capacity)
 {
-    void **biglist;
+    int needed;
+    void *grown;
 
-    if (*arraysize == 0) {
-        *arraysize = DEFAULT_LISTSIZE;
-        *joblist = (void **) calloc(*arraysize, sizeof(struct jData *));
-        if (*joblist == NULL)
-            return LSBE_NO_MEM;
-    } else if (numJobs >= *arraysize) {
-        *arraysize *= 2;
-        biglist = (void **) realloc((char *)*joblist, *arraysize * sizeof(struct jData *));
-        if (biglist == NULL) {
-            FREEUP(*joblist);
-            return LSBE_NO_MEM;
+    if (count < *capacity)
+        return jobs;
+
+    if (*capacity <= INT_MAX / 2) {
+        needed = *capacity ? *capacity * 2 : DEFAULT_LISTSIZE;
+        if ((size_t)needed <= SIZE_MAX / sizeof(struct jData *)) {
+            grown = realloc(jobs, needed * sizeof(struct jData *));
+            if (grown) {
+                *capacity = needed;
+                return grown;
+            }
         }
-        *joblist = biglist;
     }
-    return LSBE_NO_ERROR;
+    free(jobs);
+    return NULL;
 }
 
 int

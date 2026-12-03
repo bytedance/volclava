@@ -474,7 +474,9 @@
 #define    LSBE_INTERACTIVE_IN_PACK 143
 #define    LSBE_PACK_IN_PACK        144
 #define    LSBE_MOD_JLIMIT          145
-#define    LSBE_NUM_ERR             146
+#define    LSBE_REPLY_TOO_LARGE     146
+#define    LSBE_OUTPUT_FIELDS       147
+#define    LSBE_NUM_ERR             148
 
 #define  SUB_JOB_NAME       0x01
 #define  SUB_QUEUE          0x02
@@ -1651,7 +1653,9 @@ extern int lsb_init P_((char *appName));
 extern int lsb_openjobinfo P_((LS_LONG_INT, char *, char *, char *, char *,
 			       int));
 extern struct jobInfoHead *lsb_openjobinfo_a P_((LS_LONG_INT, char *,char *,
-						 char *, char *, int));
+					 char *, char *, int));
+/* A nonempty projection requires BATCH_OUTPUT. A missing normalization
+ * context is reported as LSBE_PROTOCOL by open or by lsb_readjobinfo. */
 extern struct jobInfoEnt *lsb_readjobinfo P_((int *));
 extern LS_LONG_INT lsb_submit P_((struct submit  *, struct submitReply *));
 
