@@ -37,22 +37,11 @@ lsb_hostinfo (char **hosts, int *numHosts)
 struct hostInfoEnt * 
 lsb_hostinfo_ex (char **hosts, int *numHosts, char *resReq, int options)
 {
-    return lsb_hostinfo_ex_fields(hosts, numHosts, resReq, options, NULL);
+    return lsb_hostinfo_ex_fmt(hosts, numHosts, resReq, options, NULL);
 }
 
 struct hostInfoEnt *
-lsb_hostinfo_ex_fields(char **hosts, int *numHosts, char *resReq, int options,
-                       const char *outputFields)
-{
-    struct output_schema schema;
-
-    fmt_named_schema(outputFields, output_host_fields, OUTPUT_HOST_FIELDS_COUNT, &schema);
-    return lsb_hostinfo_ex_indexed(hosts, numHosts, resReq, options,
-        outputFields && *outputFields ? &schema : NULL);
-}
-
-struct hostInfoEnt *
-lsb_hostinfo_ex_indexed(char **hosts, int *numHosts, char *resReq, int options,
+lsb_hostinfo_ex_fmt(char **hosts, int *numHosts, char *resReq, int options,
                        const struct output_schema *schema)
 {
     mbdReqType mbdReqtype;
@@ -202,14 +191,14 @@ lsb_hostinfo_ex_indexed(char **hosts, int *numHosts, char *resReq, int options,
                 return NULL;
             }
             outputReply = &replies->hosts;
-            xdr_lsffree(xdr_hostOutputReply, (char *)outputReply, &hdr);
+            xdr_lsffree(xdr_o_hostOutputReply, (char *)outputReply, &hdr);
             memset(outputReply, 0, sizeof(*outputReply));
             xdrmem_create(&xdrs, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-            i = xdr_hostOutputReply(&xdrs, outputReply, &hdr);
+            i = xdr_o_hostOutputReply(&xdrs, outputReply, &hdr);
             xdr_destroy(&xdrs);
             free(reply_buf);
             if (!i) {
-                xdr_lsffree(xdr_hostOutputReply, (char *)outputReply, &hdr);
+                xdr_lsffree(xdr_o_hostOutputReply, (char *)outputReply, &hdr);
                 lsberrno = LSBE_XDR;
                 return NULL;
             }

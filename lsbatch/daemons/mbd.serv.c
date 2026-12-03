@@ -19,6 +19,7 @@
  *
  */
 
+#include <stdarg.h>
 #include "mbd.h"
 #include "mbd.query.h"
 #include "mbd.rsrclimit.h"
@@ -496,7 +497,7 @@ do_jobInfoReq(XDR *xdrs,
     replyHdr.opCode = reply;
 
     if (!xdr_encodeMsg(&xdrs2, schema ? (char *)&outputHead : (char *)&jobInfoHead,
-                       &replyHdr, schema ? (bool_t (*)())xdr_jobOutputHead :
+                       &replyHdr, schema ? (bool_t (*)())xdr_o_jobOutputHead :
                        (bool_t (*)())xdr_jobInfoHead, 0, NULL)) {
         ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL, fname, "xdr_encodeMsg", "jobInfoHead");
         goto endHeader;
@@ -1040,14 +1041,14 @@ struct job_output_source {
 };
 
 static bool_t
-encode_user(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_user(XDR *xdrs, struct job_output_source *src)
 {
     char *value = src->live ? src->live->userName : src->cached->userName;
     return xdr_var_string(xdrs, &value);
 }
 
 static bool_t
-encode_stat(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_stat(XDR *xdrs, struct job_output_source *src)
 {
     int status = src->live ? src->live->jStatus : src->cached->status;
     status = status & JOB_STAT_UNKWN ? JOB_STAT_UNKWN : status & MASK_INT_JOB_STAT;
@@ -1055,20 +1056,20 @@ encode_stat(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-encode_queue(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_queue(XDR *xdrs, struct job_output_source *src)
 {
     char *value = src->live ? src->live->qPtr->queue : src->cached->jobBill->queue;
     return xdr_var_string(xdrs, &value);
 }
 
 static bool_t
-encode_from_host(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_from_host(XDR *xdrs, struct job_output_source *src)
 {
     return xdr_var_string(xdrs, &src->bill->fromHost);
 }
 
 static bool_t
-encode_exec_host(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_exec_host(XDR *xdrs, struct job_output_source *src)
 {
     int i, count = src->live ? src->live->numHostPtr : src->cached->numToHosts;
     if (count < 0 || count > 1000000 || !xdr_int(xdrs, &count))
@@ -1086,7 +1087,7 @@ encode_exec_host(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-encode_job_name(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_job_name(XDR *xdrs, struct job_output_source *src)
 {
     char name[MAXPATHLEN];
     char *value = src->bill->jobName;
@@ -1098,19 +1099,19 @@ encode_job_name(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-encode_submit_time(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_submit_time(XDR *xdrs, struct job_output_source *src)
 {
     return xdr_time_t(xdrs, &src->bill->submitTime);
 }
 
 static bool_t
-encode_proj_name(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_proj_name(XDR *xdrs, struct job_output_source *src)
 {
     return xdr_var_string(xdrs, &src->bill->projectName);
 }
 
 static bool_t
-encode_cpu_used(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_cpu_used(XDR *xdrs, struct job_output_source *src)
 {
     float value = src->live ? src->live->cpuTime : src->cached->cpuTime;
     if (value <= 0)
@@ -1119,67 +1120,67 @@ encode_cpu_used(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-encode_mem(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_mem(XDR *xdrs, struct job_output_source *src)
 {
     return xdr_int(xdrs, &src->usage->mem);
 }
 
 static bool_t
-encode_swap(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_swap(XDR *xdrs, struct job_output_source *src)
 {
     return xdr_int(xdrs, &src->usage->swap);
 }
 
 static bool_t
-encode_pids(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_pids(XDR *xdrs, struct job_output_source *src)
 {
-    return xdr_outputPids(xdrs, src->usage);
+    return xdr_o_pids(xdrs, src->usage);
 }
 
 static bool_t
-encode_start_time(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_start_time(XDR *xdrs, struct job_output_source *src)
 {
     time_t value = src->live ? src->live->startTime : src->cached->startTime;
     return xdr_time_t(xdrs, &value);
 }
 
 static bool_t
-encode_finish_time(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_finish_time(XDR *xdrs, struct job_output_source *src)
 {
     time_t value = src->live ? src->live->endTime : src->cached->endTime;
     return xdr_time_t(xdrs, &value);
 }
 
 static bool_t
-encode_exit_code(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_exit_code(XDR *xdrs, struct job_output_source *src)
 {
     int value = src->live ? src->live->exitStatus : src->cached->exitStatus;
     return xdr_int(xdrs, &value);
 }
 
 static bool_t
-encode_reasons(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_reasons(XDR *xdrs, struct job_output_source *src)
 {
     int value = src->live ? src->live->newReason : src->cached->reasons;
     return xdr_int(xdrs, &value);
 }
 
 static bool_t
-encode_max_mem(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_max_mem(XDR *xdrs, struct job_output_source *src)
 {
     int value = src->live ? src->live->maxMem : src->cached->maxMem;
     return xdr_int(xdrs, &value);
 }
 
 static bool_t
-encode_avg_mem(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_avg_mem(XDR *xdrs, struct job_output_source *src)
 {
     int value = src->live ? src->live->avgMem : src->cached->avgMem;
     return xdr_int(xdrs, &value);
 }
 
 static bool_t
-encode_host_spec(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_host_spec(XDR *xdrs, struct job_output_source *src)
 {
     struct hData *host = src->live ? jobCpuFactorHost(src->live) : NULL;
     char *value = host ? host->host : src->bill->hostSpec;
@@ -1189,57 +1190,71 @@ encode_host_spec(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-encode_usage_time(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_usage_time(XDR *xdrs, struct job_output_source *src)
 {
     time_t value = src->live ? src->live->jRusageUpdateTime : src->cached->jRusageUpdateTime;
     return xdr_time_t(xdrs, &value);
 }
 
 static bool_t
-encode_array_info(XDR *xdrs, struct job_output_source *src)
+xdr_o_encode_array_info(XDR *xdrs, struct job_output_source *src)
 {
     if (src->cached)
-        return xdr_jobArrayInfo(xdrs, &src->cached->jType, src->cached->counter);
-    return xdr_jobArrayInfo(xdrs, &src->live->nodeType,
+        return xdr_o_arrayInfo(xdrs, &src->cached->jType, src->cached->counter);
+    return xdr_o_arrayInfo(xdrs, &src->live->nodeType,
                             src->live->nodeType == JGRP_NODE_ARRAY
                             ? ARRAY_DATA(src->live->jgrpNode)->counts : NULL);
 }
 
-static bool_t (*const job_encoders[JOB_WIRE_COUNT])(XDR *, struct job_output_source *) = {
-    [JOB_OUTPUT_USER] = encode_user,
-    [JOB_OUTPUT_STAT] = encode_stat,
-    [JOB_OUTPUT_QUEUE] = encode_queue,
-    [JOB_OUTPUT_FROM_HOST] = encode_from_host,
-    [JOB_OUTPUT_EXEC_HOST] = encode_exec_host,
-    [JOB_OUTPUT_JOB_NAME] = encode_job_name,
-    [JOB_OUTPUT_SUBMIT_TIME] = encode_submit_time,
-    [JOB_OUTPUT_PROJ_NAME] = encode_proj_name,
-    [JOB_OUTPUT_CPU_USED] = encode_cpu_used,
-    [JOB_OUTPUT_MEM] = encode_mem,
-    [JOB_OUTPUT_SWAP] = encode_swap,
-    [JOB_OUTPUT_PIDS] = encode_pids,
-    [JOB_OUTPUT_START_TIME] = encode_start_time,
-    [JOB_OUTPUT_FINISH_TIME] = encode_finish_time,
-    [JOB_OUTPUT_EXIT_CODE] = encode_exit_code,
-    [JOB_OUTPUT_REASONS] = encode_reasons,
-    [JOB_OUTPUT_MAX_MEM] = encode_max_mem,
-    [JOB_OUTPUT_AVG_MEM] = encode_avg_mem,
-    [JOB_OUTPUT_HOST_SPEC] = encode_host_spec,
-    [JOB_OUTPUT_USAGE_TIME] = encode_usage_time,
-    [JOB_OUTPUT_ARRAY_INFO] = encode_array_info,
+static bool_t (*const xdr_o_jobEncoders[JOB_WIRE_COUNT])(XDR *, struct job_output_source *) = {
+    [JOB_OUTPUT_USER] = xdr_o_encode_user,
+    [JOB_OUTPUT_STAT] = xdr_o_encode_stat,
+    [JOB_OUTPUT_QUEUE] = xdr_o_encode_queue,
+    [JOB_OUTPUT_FROM_HOST] = xdr_o_encode_from_host,
+    [JOB_OUTPUT_EXEC_HOST] = xdr_o_encode_exec_host,
+    [JOB_OUTPUT_JOB_NAME] = xdr_o_encode_job_name,
+    [JOB_OUTPUT_SUBMIT_TIME] = xdr_o_encode_submit_time,
+    [JOB_OUTPUT_PROJ_NAME] = xdr_o_encode_proj_name,
+    [JOB_OUTPUT_CPU_USED] = xdr_o_encode_cpu_used,
+    [JOB_OUTPUT_MEM] = xdr_o_encode_mem,
+    [JOB_OUTPUT_SWAP] = xdr_o_encode_swap,
+    [JOB_OUTPUT_PIDS] = xdr_o_encode_pids,
+    [JOB_OUTPUT_START_TIME] = xdr_o_encode_start_time,
+    [JOB_OUTPUT_FINISH_TIME] = xdr_o_encode_finish_time,
+    [JOB_OUTPUT_EXIT_CODE] = xdr_o_encode_exit_code,
+    [JOB_OUTPUT_REASONS] = xdr_o_encode_reasons,
+    [JOB_OUTPUT_MAX_MEM] = xdr_o_encode_max_mem,
+    [JOB_OUTPUT_AVG_MEM] = xdr_o_encode_avg_mem,
+    [JOB_OUTPUT_HOST_SPEC] = xdr_o_encode_host_spec,
+    [JOB_OUTPUT_USAGE_TIME] = xdr_o_encode_usage_time,
+    [JOB_OUTPUT_ARRAY_INFO] = xdr_o_encode_array_info,
 };
 
 static bool_t
-encodeJobRow(XDR *xdrs, struct job_output_source *src)
+xdr_o_encodeJobRow(XDR *xdrs, char *data, struct LSFHeader *hdr)
 {
+    struct job_output_source *src = (struct job_output_source *)data;
     LS_LONG_INT id = src->live ? src->live->jobId : src->cached->jobId;
     int i;
-    if (!xdr_jobOutputId(xdrs, &id))
+    if (!xdr_o_jobId(xdrs, &id))
         return FALSE;
     for (i = 0; i < src->schema->count; i++)
-        if (!job_encoders[src->schema->index[i]](xdrs, src))
+        if (!xdr_o_jobEncoders[src->schema->index[i]](xdrs, src))
             return FALSE;
     return TRUE;
+}
+
+/* libtirpc xdr_sizeof uses a variadic xdrproc_t. */
+static bool_t
+xdr_o_sizeJobRow(XDR *xdrs, ...)
+{
+    va_list args;
+    void *data;
+
+    va_start(args, xdrs);
+    data = va_arg(args, void *);
+    va_end(args);
+    return xdr_o_encodeJobRow(xdrs, data, NULL);
 }
 
 static int
@@ -1254,7 +1269,7 @@ encodeJobPacket(struct job_output_source *src, int remain, char **replyBuf,
     xdrmem_create(&xdrs, buffer, capacity, XDR_ENCODE);
     initLSFHeader_(&hdr);
     hdr.reserved = MIN(remain, USHRT_MAX);
-    if (!xdr_encodeMsg(&xdrs, (char *)src, &hdr, encodeJobRow, 0, NULL)) {
+    if (!xdr_encodeMsg(&xdrs, (char *)src, &hdr, xdr_o_encodeJobRow, 0, NULL)) {
         xdr_destroy(&xdrs);
         free(buffer);
         return -1;
@@ -1274,7 +1289,7 @@ encodeJobOutput(struct job_output_source *src, int remain, char **replyBuf)
         return len;
 
     /* Measure only after the normal buffer fails. An invalid row has size zero. */
-    size = xdr_sizeof((xdrproc_t)encodeJobRow, src);
+    size = xdr_sizeof(xdr_o_sizeJobRow, src);
     if (size <= MSGSIZE - LSF_HEADER_LEN || size > INT_MAX - LSF_HEADER_LEN)
         return -1;
     return encodeJobPacket(src, remain, replyBuf, size + LSF_HEADER_LEN);
@@ -1875,6 +1890,14 @@ do_restartReq(XDR * xdrs, int chfd, struct sockaddr_in * from,
 
 }
 
+static int
+compareHostNames(const void *left, const void *right)
+{
+    const struct hostInfoEnt *a = left;
+    const struct hostInfoEnt *b = right;
+    return strcmp(a->host, b->host);
+}
+
 int
 do_hostInfoReq(XDR *xdrs,
                int chfd,
@@ -1900,10 +1923,12 @@ do_hostInfoReq(XDR *xdrs,
 	%s: failed decode request from %s", __func__, sockAdd2Str_(from));
         count = 100;
     } else {
-        reply = checkHosts(&hostsReq, &hostsReply);
+        reply = checkHosts(&hostsReq, &hostsReply, reqHdr->opCode == BATCH_OUTPUT);
         if (reqHdr->opCode == BATCH_OUTPUT) {
             hostsReply.schema = hostsReq.schema;
-            output_add(&hostsReply.schema, HOST_OUTPUT_HOST_NAME);
+            if (hostsReply.numHosts > 1 && !(hostsReq.options & SORT_HOST))
+                qsort(hostsReply.hosts, hostsReply.numHosts,
+                      sizeof(*hostsReply.hosts), compareHostNames);
             if (!output_has(&hostsReply.schema, HOST_OUTPUT_LOAD))
                 hostsReply.nIdx = 0;
         }
@@ -1926,7 +1951,7 @@ do_hostInfoReq(XDR *xdrs,
                        replyStruct,
                        &replyHdr,
                        reqHdr->opCode == BATCH_OUTPUT
-                       ? xdr_hostOutputReply : xdr_hostDataReply,
+                       ? xdr_o_hostOutputReply : xdr_hostDataReply,
                        0,
                        NULL)) {
         ls_syslog(LOG_ERR, "\
@@ -2072,10 +2097,8 @@ do_queueInfoReq(XDR *xdrs,
         len =  100; /* ? */
     } else {
         reply = checkQueues(&qInfoReq, &qInfoReply);
-        if (reqHdr->opCode == BATCH_OUTPUT) {
+        if (reqHdr->opCode == BATCH_OUTPUT)
             qInfoReply.schema = qInfoReq.schema;
-            output_add(&qInfoReply.schema, QUEUE_OUTPUT_QUEUE_NAME);
-        }
         len = sizeof(struct LSFHeader);
         len += xdrsize_QueueInfoReply(&qInfoReply);
         if (reqHdr->opCode == BATCH_OUTPUT) len += sizeof(qInfoReply.schema);
@@ -2104,7 +2127,7 @@ do_queueInfoReq(XDR *xdrs,
                         replyStruct,
                         &hdr,
                         reqHdr->opCode == BATCH_OUTPUT
-                        ? xdr_queueOutputReply : xdr_queueInfoReply,
+                        ? xdr_o_queueOutputReply : xdr_queueInfoReply,
                         0,
                         NULL)) {
         ls_syslog(LOG_ERR, "\

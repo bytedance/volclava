@@ -1079,7 +1079,7 @@ extern int                     fastUpdHostInfo;
 extern void                 pollSbatchds(int);
 extern void                 hStatChange(struct hData *, int status);
 extern int                  checkHosts(struct infoReq*,
-                                       struct hostDataReply *);
+                                       struct hostDataReply *, int);
 extern struct hData *       getHostData(char *host);
 extern struct hData *       getHostData2(char *host);
 extern float *              getHostFactor (char *host);

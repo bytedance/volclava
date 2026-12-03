@@ -24,6 +24,7 @@
 #include "../../lsf/intlib/outputopts.h"
 
 #include <netdb.h>
+#include <math.h>
 #include "../../lsf/intlib/intlibout.h"
 #include "../../lsf/intlib/outfields.h"
 
@@ -221,9 +222,9 @@ main(int argc, char **argv)
         hostPoint = NULL;
     else
         hostPoint = hosts;
-    TIMEIT(0, (hInfo = lsb_hostinfo_ex_indexed(hostPoint, &numHosts, resReq, 0,
+    TIMEIT(0, (hInfo = lsb_hostinfo_ex_fmt(hostPoint, &numHosts, resReq, 0,
                                               schema)),
-           "lsb_hostinfo_ex_indexed");
+           "lsb_hostinfo_ex_fmt");
     if (!hInfo) {
         if (oflag && lsberrno == LSBE_PROTOCOL) {
             fprintf(stderr, "Server version does not support custom output.\n");
@@ -238,7 +239,7 @@ main(int argc, char **argv)
         exit (-1);
     }
 
-    if (numHosts > 1 && resReq == NULL)
+    if (!oflag && numHosts > 1 && resReq == NULL)
 	sort_host (numHosts, hInfo);
 
     if (oflag)
@@ -254,15 +255,6 @@ main(int argc, char **argv)
     exit(0);
 
 }
-
-struct hostOutputRecord {
-    struct hostInfoEnt *host;
-    char *status;
-    char availableMem[MAXLINELEN];
-    char reservedMem[MAXLINELEN];
-    char totalMem[MAXLINELEN];
-};
-
 
 static char *
 getHostStatusString(struct hostInfoEnt *host)
@@ -295,156 +287,124 @@ formatHostLimit(int value, char *buf, size_t buflen)
         snprintf(buf, buflen, "-");
 }
 
-static void
-formatHostMemValues(struct hostInfoEnt *host, struct lsInfo *lsInfo,
-                    struct hostOutputRecord *record)
+static const char *
+formatHostMem(struct hostInfoEnt *host, enum host_ui_index field,
+              char *buf, size_t buflen)
 {
     char *memIndex = "mem";
-    float totalValue;
-    float realValue;
-    float reservedValue;
-    float availableValue;
-    int index = -1;
-    int realIndex = -1;
-    int busy = FALSE;
+    float available, real, value;
+    int index, busy = FALSE;
 
-    strcpy(record->availableMem, "-");
-    strcpy(record->reservedMem, "-");
-    strcpy(record->totalMem, "-");
+    if (!host->realLoad)
+        return "-";
+    available = getLoad(memIndex, host->load, host->nIdx, &index);
+    if (index < 0)
+        return "-";
+    real = host->realLoad[index];
+    if (!isfinite(available) || !isfinite(real) ||
+        available < 0 || real < 0 ||
+        available >= INFINIT_LOAD || real >= INFINIT_LOAD)
+        return "-";
 
-    if (!lsInfo || !host->load || !host->realLoad)
-        return;
+    value = available;
+    if (field == HOST_UI_RESERVED_MEM)
+        value = fabsf(available - real);
+    else if (field == HOST_UI_TOTAL_MEM)
+        value = available + fabsf(available - real);
+    else if (host->hStatus & HOST_STAT_BUSY)
+        busy = LSB_ISBUSYON(host->busySched, index) ||
+               LSB_ISBUSYON(host->busyStop, index);
 
-    initLoadFormats(lsInfo);
-
-    availableValue = getLoad(memIndex, host->load, host->nIdx, &index);
-    realValue = getLoad(memIndex, host->realLoad, host->nIdx, &realIndex);
-    if (index < 0 || realIndex < 0 ||
-        availableValue < 0 || realValue < 0 ||
-        availableValue >= INFINIT_LOAD || realValue >= INFINIT_LOAD)
-        return;
-
-    reservedValue = availableValue >= realValue
-                    ? availableValue - realValue
-                    : realValue - availableValue;
-    totalValue = availableValue + reservedValue;
-
-    if ((host->hStatus & HOST_STAT_BUSY) &&
-        (LSB_ISBUSYON(host->busySched, index) ||
-         LSB_ISBUSYON(host->busyStop, index)))
-        busy = TRUE;
-
-    formatLoadValue(memIndex, totalValue, FALSE, record->totalMem,
-                    sizeof(record->totalMem));
-    formatLoadValue(memIndex, reservedValue, FALSE,
-                    record->reservedMem,
-                    sizeof(record->reservedMem));
-    formatLoadValue(memIndex, availableValue, busy,
-                    record->availableMem,
-                    sizeof(record->availableMem));
-}
-
-static void
-prepareHostOutputRecord(struct hostInfoEnt *host, struct lsInfo *lsInfo,
-                        int needMem, struct hostOutputRecord *record)
-{
-    memset(record, 0, sizeof(*record));
-    record->host = host;
-    record->status = getHostStatusString(host);
-    strcpy(record->availableMem, "-");
-    strcpy(record->reservedMem, "-");
-    strcpy(record->totalMem, "-");
-
-    if (needMem)
-        formatHostMemValues(host, lsInfo, record);
-}
-
-static const char *
-host_host_name(struct hostOutputRecord *record, char *buf, size_t buflen)
-{
-    return record->host->host && record->host->host[0] ? record->host->host : "-";
-}
-
-static const char *
-host_status(struct hostOutputRecord *record, char *buf, size_t buflen)
-{
-    return record->status && record->status[0] ? record->status : "-";
-}
-
-static const char *
-host_jl_u(struct hostOutputRecord *record, char *buf, size_t buflen)
-{
-    formatHostLimit(record->host->userJobLimit, buf, buflen);
+    formatLoadValue(memIndex, value, busy, buf, buflen);
     return buf;
 }
 
 static const char *
-host_max(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_host_name(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    formatHostLimit(record->host->maxJobs, buf, buflen);
+    return host->host && host->host[0] ? host->host : "-";
+}
+
+static const char *
+host_status(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return getHostStatusString(host);
+}
+
+static const char *
+host_jl_u(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    formatHostLimit(host->userJobLimit, buf, buflen);
     return buf;
 }
 
 static const char *
-host_njobs(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_max(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%d", record->host->numJobs);
+    formatHostLimit(host->maxJobs, buf, buflen);
     return buf;
 }
 
 static const char *
-host_run(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_njobs(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%d", record->host->numRUN);
+    snprintf(buf, buflen, "%d", host->numJobs);
     return buf;
 }
 
 static const char *
-host_ssusp(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_run(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%d", record->host->numSSUSP);
+    snprintf(buf, buflen, "%d", host->numRUN);
     return buf;
 }
 
 static const char *
-host_ususp(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_ssusp(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%d", record->host->numUSUSP);
+    snprintf(buf, buflen, "%d", host->numSSUSP);
     return buf;
 }
 
 static const char *
-host_rsv(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_ususp(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    snprintf(buf, buflen, "%d", record->host->numRESERVE);
+    snprintf(buf, buflen, "%d", host->numUSUSP);
     return buf;
 }
 
 static const char *
-host_dispatch_window(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_rsv(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    return record->host->windows && record->host->windows[0] ? record->host->windows : "-";
+    snprintf(buf, buflen, "%d", host->numRESERVE);
+    return buf;
 }
 
 static const char *
-host_available_mem(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_dispatch_window(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    return record->availableMem;
+    return host->windows && host->windows[0] ? host->windows : "-";
 }
 
 static const char *
-host_reserved_mem(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_available_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    return record->reservedMem;
+    return formatHostMem(host, HOST_UI_AVAILABLE_MEM, buf, buflen);
 }
 
 static const char *
-host_total_mem(struct hostOutputRecord *record, char *buf, size_t buflen)
+host_reserved_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
 {
-    return record->totalMem;
+    return formatHostMem(host, HOST_UI_RESERVED_MEM, buf, buflen);
 }
 
-static const char *(*const host_getters[OUTPUT_HOST_FIELDS_COUNT])(struct hostOutputRecord *record, char *buf, size_t buflen) = {
+static const char *
+host_total_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return formatHostMem(host, HOST_UI_TOTAL_MEM, buf, buflen);
+}
+
+static const char *(*const host_getters[OUTPUT_HOST_FIELDS_COUNT])(struct hostInfoEnt *host, char *buf, size_t buflen) = {
     [HOST_UI_HOST_NAME] = host_host_name,
     [HOST_UI_STATUS] = host_status,
     [HOST_UI_JL_U] = host_jl_u,
@@ -466,30 +426,24 @@ prtHostsO(int numReply, struct hostInfoEnt *hInfo,
 {
     cJSON *records = jsonflag ? cJSON_CreateArray() : NULL;
     cJSON *jsonRecord = NULL;
-    struct hostOutputRecord record;
-    struct lsInfo *lsInfo = NULL;
     char value[MAXLINELEN];
-    int needMem, i, j;
+    int i, j;
 
-    needMem = request->selected[HOST_UI_AVAILABLE_MEM] ||
-              request->selected[HOST_UI_RESERVED_MEM] ||
-              request->selected[HOST_UI_TOTAL_MEM];
-    if (needMem) {
-        if ((lsInfo = ls_info()) == NULL) {
+    if (request->selected[HOST_UI_AVAILABLE_MEM] ||
+        request->selected[HOST_UI_RESERVED_MEM] ||
+        request->selected[HOST_UI_TOTAL_MEM]) {
+        lsInfoPtr = ls_info();
+        if (!lsInfoPtr) {
             ls_perror("ls_info");
             exit(-1);
         }
-        lsInfoPtr = lsInfo;
+        initLoadFormats(lsInfoPtr);
     }
 
     if (jsonflag && !records) exit(-1);
     if (!jsonflag && !noheader)
         fmt_output_print_header(stdout, request);
     for (i = 0; i < numReply; i++) {
-        if (repeatHost(i, hInfo))
-            continue;
-
-        prepareHostOutputRecord(&hInfo[i], lsInfo, needMem, &record);
         if (jsonflag) {
             jsonRecord = cJSON_CreateObject();
             if (!jsonRecord) { cJSON_Delete(records); exit(-1); }
@@ -498,7 +452,7 @@ prtHostsO(int numReply, struct hostInfoEnt *hInfo,
         for (j = 0; j < request->num_columns; j++) {
             const char *fieldValue;
 
-            fieldValue = host_getters[request->columns[j].ui_index](&record, value, sizeof(value));
+            fieldValue = host_getters[request->columns[j].ui_index](&hInfo[i], value, sizeof(value));
             if (jsonflag) {
                 if (fmt_json_value(jsonRecord, request, j, fieldValue) < 0) {
                     cJSON_Delete(records);

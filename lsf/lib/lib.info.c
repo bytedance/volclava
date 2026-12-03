@@ -555,23 +555,12 @@ struct hostInfo *
 ls_gethostinfo(char *resReq, int *numhosts, char **hostlist, int listsize,
                int options)
 {
-    return ls_gethostinfo_fields(resReq, numhosts, hostlist, listsize,
+    return ls_gethostinfo_fmt(resReq, numhosts, hostlist, listsize,
                                  options, NULL);
 }
 
 struct hostInfo *
-ls_gethostinfo_fields(char *resReq, int *numhosts, char **hostlist,
-                      int listsize, int options, const char *outputFields)
-{
-    struct output_schema schema;
-
-    fmt_named_schema(outputFields, output_lim_fields, OUTPUT_LIM_FIELDS_COUNT, &schema);
-    return ls_gethostinfo_indexed(resReq, numhosts, hostlist, listsize, options,
-        outputFields && *outputFields ? &schema : NULL);
-}
-
-struct hostInfo *
-ls_gethostinfo_indexed(char *resReq, int *numhosts, char **hostlist,
+ls_gethostinfo_fmt(char *resReq, int *numhosts, char **hostlist,
                       int listsize, int options, const struct output_schema *schema)
 {
     static char fname[] = "ls_gethostinfo";
@@ -686,13 +675,13 @@ ls_gethostinfo_indexed(char *resReq, int *numhosts, char **hostlist,
             hostInfoReply.shortLsInfo = &lsInfo;
             memset(&replyHeader, 0, sizeof(replyHeader));
             cc = callLim_(LIM_HOST_OUTPUT, &hostInfoReq, xdr_decisionReq,
-                          &hostInfoReply, xdr_hostOutputInfoReply,
+                          &hostInfoReply, xdr_o_limHostOutputReply,
                           NULL, _USE_TCP_, &replyHeader);
             if (cc >= 0) {
-                prevFreeXdr = xdr_hostOutputInfoReply;
+                prevFreeXdr = xdr_o_limHostOutputReply;
                 prevHeader = replyHeader;
             } else {
-                xdr_lsffree(xdr_hostOutputInfoReply, (char *)&hostInfoReply, &replyHeader);
+                xdr_lsffree(xdr_o_limHostOutputReply, (char *)&hostInfoReply, &replyHeader);
                 memset(&hostInfoReply, 0, sizeof(hostInfoReply));
             }
         } else {

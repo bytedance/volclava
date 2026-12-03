@@ -713,10 +713,10 @@ main(int argc, char **argv)
         }
 
         if (i == 0) {
-            TIMEIT(0, (hostinfo = ls_gethostinfo_indexed(resReq, &numhosts,
+            TIMEIT(0, (hostinfo = ls_gethostinfo_fmt(resReq, &numhosts,
                                                         NULL, 0, options,
                                                         schema)),
-                   "ls_gethostinfo_indexed");
+                   "ls_gethostinfo_fmt");
             if (hostinfo == NULL) {
                 if (oflag && lserrno == LSE_PROTOC_LIM) {
                     fprintf(stderr, "Server version does not support custom output.\n");
@@ -728,10 +728,10 @@ main(int argc, char **argv)
                 exit(-1);
             }
         } else {
-	    TIMEIT(0, (hostinfo = ls_gethostinfo_indexed(resReq, &numhosts,
+	    TIMEIT(0, (hostinfo = ls_gethostinfo_fmt(resReq, &numhosts,
                                                         namebufs, i, 0,
                                                         schema)),
-                   "ls_gethostinfo_indexed");
+                   "ls_gethostinfo_fmt");
 	    if (hostinfo == NULL) {
 	        if (oflag && lserrno == LSE_PROTOC_LIM) {
 	            fprintf(stderr, "Server version does not support custom output.\n");

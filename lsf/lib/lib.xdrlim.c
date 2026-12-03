@@ -125,7 +125,7 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
         return (FALSE);
     }
     if (hasOutputFields) {
-        if (!xdr_outputSchema(xdrs, &decisionReqPtr->schema, LIM_WIRE_COUNT))
+        if (!xdr_o_schema(xdrs, &decisionReqPtr->schema, LIM_WIRE_COUNT))
             return (FALSE);
     }
 
@@ -1353,20 +1353,14 @@ xdr_hostName(XDR *xdrs,
 }
 
 static bool_t
-lim_host_name(XDR *xdrs, struct shortHInfo *row, int nRes)
+xdr_o_limHostName(XDR *xdrs, void *value)
 {
-    char *name = row->hostName;
-    return xdr_string(xdrs, &name, MAXHOSTNAMELEN);
+    char *name = value;
+    return xdr_string(xdrs, &name, MAXHOSTNAMELEN - 1);
 }
 
 static bool_t
-lim_windows(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_var_string(xdrs, &row->windows);
-}
-
-static bool_t
-lim_resources(XDR *xdrs, struct shortHInfo *row, int nRes)
+xdr_o_limResources(XDR *xdrs, struct shortHInfo *row, int nRes)
 {
     int j;
     if (!xdr_int(xdrs, &row->resClass) || !xdr_int(xdrs, &row->nRInt) ||
@@ -1383,64 +1377,21 @@ lim_resources(XDR *xdrs, struct shortHInfo *row, int nRes)
     return TRUE;
 }
 
-static bool_t
-lim_type(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->hTypeIndx);
-}
-
-static bool_t
-lim_model(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->hModelIndx);
-}
-
-static bool_t
-lim_max_cpus(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->maxCpus);
-}
-
-static bool_t
-lim_max_mem(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->maxMem);
-}
-
-static bool_t
-lim_max_swap(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->maxSwap);
-}
-
-static bool_t
-lim_server(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->flags);
-}
-
-static bool_t
-lim_max_tmp(XDR *xdrs, struct shortHInfo *row, int nRes)
-{
-    return xdr_int(xdrs, &row->maxTmp);
-}
-
-static bool_t (*const lim_members[LIM_WIRE_COUNT])(XDR *, struct shortHInfo *, int) = {
-    [LIM_OUTPUT_HOST_NAME] = lim_host_name,
-    [LIM_OUTPUT_WINDOWS] = lim_windows,
-    [LIM_OUTPUT_RESOURCES] = lim_resources,
-    [LIM_OUTPUT_TYPE] = lim_type,
-    [LIM_OUTPUT_MODEL] = lim_model,
-    [LIM_OUTPUT_MAX_CPUS] = lim_max_cpus,
-    [LIM_OUTPUT_MAX_MEM] = lim_max_mem,
-    [LIM_OUTPUT_MAX_SWAP] = lim_max_swap,
-    [LIM_OUTPUT_SERVER] = lim_server,
-    [LIM_OUTPUT_MAX_TMP] = lim_max_tmp,
+static const struct xdr_o_field xdr_o_limFields[LIM_WIRE_COUNT] = {
+    [LIM_OUTPUT_HOST_NAME] = {offsetof(struct shortHInfo, hostName), XDR_O_CUSTOM, xdr_o_limHostName},
+    [LIM_OUTPUT_TYPE] = {offsetof(struct shortHInfo, hTypeIndx), XDR_O_INT},
+    [LIM_OUTPUT_MODEL] = {offsetof(struct shortHInfo, hModelIndx), XDR_O_INT},
+    [LIM_OUTPUT_MAX_CPUS] = {offsetof(struct shortHInfo, maxCpus), XDR_O_INT},
+    [LIM_OUTPUT_MAX_MEM] = {offsetof(struct shortHInfo, maxMem), XDR_O_INT},
+    [LIM_OUTPUT_MAX_SWAP] = {offsetof(struct shortHInfo, maxSwap), XDR_O_INT},
+    [LIM_OUTPUT_SERVER] = {offsetof(struct shortHInfo, flags), XDR_O_INT},
+    [LIM_OUTPUT_MAX_TMP] = {offsetof(struct shortHInfo, maxTmp), XDR_O_INT},
+    [LIM_OUTPUT_WINDOWS] = {offsetof(struct shortHInfo, windows), XDR_O_STRING},
 };
 
 /* Typed LIM output owns its metadata and rows, unlike the legacy decoder. */
 bool_t
-xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
+xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
                         struct LSFHeader *hdr)
 {
     struct shortLsInfo *info = reply->shortLsInfo;
@@ -1460,7 +1411,7 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
         reply->nHost = 0;
         return TRUE;
     }
-    if (!xdr_outputSchema(xdrs, &reply->schema, LIM_WIRE_COUNT))
+    if (!xdr_o_schema(xdrs, &reply->schema, LIM_WIRE_COUNT))
         return FALSE;
 
     if (!xdr_int(xdrs, &reply->nHost)
@@ -1471,8 +1422,6 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
         || info->nModels < 0 || info->nModels > MAXMODELS
         || !xdr_int(xdrs, &info->nRes)
         || info->nRes < 0 || info->nRes > 65536)
-        return FALSE;
-    if (!output_has(&reply->schema, LIM_OUTPUT_HOST_NAME))
         return FALSE;
     if (xdrs->x_op == XDR_DECODE && info->nRes) {
         info->resName = calloc(info->nRes, sizeof(char *));
@@ -1495,9 +1444,16 @@ xdr_hostOutputInfoReply(XDR *xdrs, struct hostInfoReply *reply,
             row->hTypeIndx = MAXTYPES;
             row->hModelIndx = MAXMODELS;
         }
-        for (j = 0; j < reply->schema.count; j++)
-            if (!lim_members[reply->schema.index[j]](xdrs, row, info->nRes))
+        for (j = 0; j < reply->schema.count; j++) {
+            int index = reply->schema.index[j];
+
+            if (index == LIM_OUTPUT_RESOURCES) {
+                if (!xdr_o_limResources(xdrs, row, info->nRes))
+                    return FALSE;
+            } else if (!xdr_o_field(xdrs, row, &xdr_o_limFields[index])) {
                 return FALSE;
+            }
+        }
         if (xdrs->x_op == XDR_DECODE) {
             if (row->hTypeIndx < 0 || row->hTypeIndx >= info->nTypes)
                 row->hTypeIndx = MAXTYPES;

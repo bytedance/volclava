@@ -246,8 +246,8 @@ status; no shell-style signal conversion is applied.
 CPU_USED reports seconds to one decimal place. MEM and SWAP report Kbytes,
 Mbytes, Gbytes, or Tbytes, changing units at each multiple of 1024 and
 showing up to two decimal places. Trailing fractional zeros are omitted.
-Before a job starts or reports usage, a missing value is displayed as a
-hyphen. A recorded zero is displayed as "0 second(s)" or "0 Kbytes".
+Zero and negative values are displayed as a hyphen for each field, even
+when the job has started or reported other usage.
 Text and JSON use the same values for these fields.
 
 .IP

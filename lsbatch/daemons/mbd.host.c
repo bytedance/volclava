@@ -123,121 +123,96 @@ copyLIMHostInfo(struct hostInfo *desc, struct hostInfo *src)
     }
 }
 
+static void
+appendQueryHost(struct hData **hosts, int *count, struct hData *host,
+                int unique)
+{
+    int i;
+
+    if (unique) {
+        for (i = 0; i < *count; i++)
+            if (hosts[i] == host)
+                return;
+    }
+    hosts[(*count)++] = host;
+}
+
 int
-checkHosts(struct infoReq *hostsReqPtr,
-           struct hostDataReply *hostsReplyPtr)
+checkHosts(struct infoReq *hostsReqPtr, struct hostDataReply *hostsReplyPtr,
+           int compact)
 {
     struct hData *hData;
-    struct hData **hDList = NULL;
+    struct hData **hDList;
     struct gData *gp;
-    int i;
-    int k;
-    int numHosts = 0;
-    int ret;
+    int i, numHosts = 0, ret;
+    size_t capacity = HTAB_NUM_ELEMENTS(&hostTab);
 
     ls_syslog(LOG_DEBUG, "%s: Entering this routine...", __func__);
 
+    /* Legacy API callers may request the same host more than once. */
+    if (!compact)
+        capacity += hostsReqPtr->numNames;
     hostsReplyPtr->numHosts = 0;
     hostsReplyPtr->nIdx = allLsInfo->numIndx;
-    hostsReplyPtr->hosts = my_calloc(HTAB_NUM_ELEMENTS(&hostTab),
-                                     sizeof(struct hostInfoEnt),
-                                     __func__);
+    hostsReplyPtr->hosts = my_calloc(capacity, sizeof(struct hostInfoEnt), __func__);
+    hDList = my_calloc(capacity, sizeof(*hDList), __func__);
 
     for (i = 0; i < allLsInfo->nRes; i++) {
-        if (allLsInfo->resTable[i].flags &  RESF_SHARED
+        if (allLsInfo->resTable[i].flags & RESF_SHARED
             && allLsInfo->resTable[i].valueType == LS_NUMERIC) {
             hostsReplyPtr->flag |= LOAD_REPLY_SHARED_RESOURCE;
             break;
         }
     }
 
-    if (hDList == NULL)
-        hDList = my_calloc(HTAB_NUM_ELEMENTS(&hostTab),
-                           sizeof (struct hData *), "checkHosts");
-
     if (hostsReqPtr->numNames == 0) {
-        ret = getAllHostInfoEnt (hostsReplyPtr, hDList, hostsReqPtr);
-        FREEUP(hDList);
-        return ret;
+        ret = getAllHostInfoEnt(hostsReplyPtr, hDList, hostsReqPtr);
+        goto done;
     }
 
+    ret = LSBE_BAD_HOST;
     for (i = 0; i < hostsReqPtr->numNames; i++) {
+        char *name = hostsReqPtr->names[i];
 
-        if (strcmp(hostsReqPtr->names[i], LOST_AND_FOUND) == 0) {
-            if ((hData = getHostData(LOST_AND_FOUND)) != NULL
-                && hData->numJobs != 0
-                && (!hostsReqPtr->resReq
-                    || hostsReqPtr->resReq[0] == '\0')) {
-                hDList[numHosts++] = hData;
-            }
+        if (strcmp(name, LOST_AND_FOUND) == 0) {
+            hData = getHostData(name);
+            if (hData && hData->numJobs &&
+                (!hostsReqPtr->resReq || !hostsReqPtr->resReq[0]))
+                appendQueryHost(hDList, &numHosts, hData, compact);
             continue;
         }
-        if ((gp = getHGrpData (hostsReqPtr->names[i])) == NULL) {
 
-            if ((hData = getHostData(hostsReqPtr->names[i])) == NULL
-                || (hData->hStatus & HOST_STAT_REMOTE)) {
-                hostsReplyPtr->numHosts = 0;
+        gp = getHGrpData(name);
+        if (!gp) {
+            hData = getHostData(name);
+            if (!hData || (hData->hStatus & HOST_STAT_REMOTE)) {
                 hostsReplyPtr->badHost = i;
-                return (LSBE_BAD_HOST);
+                goto done;
             }
+            appendQueryHost(hDList, &numHosts, hData, compact);
+        } else if (gp->memberTab.numEnts || gp->numGroups) {
+            char *members = getGroupMembers(gp, TRUE);
+            char *rest = NULL;
+            char *member;
 
-            hDList[numHosts++] = hData;
-            continue;
-        }
-
-
-        if (gp->memberTab.numEnts != 0 || gp->numGroups != 0) {
-
-            char *members;
-            char *rest, *host;
-            char found = TRUE;
-            members = getGroupMembers (gp, TRUE);
-            rest = members;
-            host = rest;
-            while (found) {
-                found = FALSE;
-                for (k = 0; k < strlen(rest); k++)
-                    if (rest[k] == ' ') {
-                        rest[k] = '\0';
-                        host = rest;
-                        rest = &rest[k] + 1;
-                        found = TRUE;
-                        break;
-                    }
-                if (found) {
-                    char duplicate = FALSE;
-                    for (k = 0; k < numHosts; k++) {
-                        if (equalHost_(host, hDList[k]->host)) {
-                            duplicate = TRUE;
-                            break;
-                        }
-                    }
-                    if (duplicate)
-                        continue;
-                    hData = getHostData(host);
-                    if (! hData) {
-                        continue;
-                    }
-                    hDList[numHosts++] = hData;
-                }
+            for (member = strtok_r(members, " ", &rest); member;
+                 member = strtok_r(NULL, " ", &rest)) {
+                hData = getHostData(member);
+                if (hData)
+                    appendQueryHost(hDList, &numHosts, hData, TRUE);
             }
-            free (members);
+            free(members);
         } else {
-            ret = getAllHostInfoEnt (hostsReplyPtr, hDList, hostsReqPtr);
-            FREEUP(hDList);
-            return (ret);
+            ret = getAllHostInfoEnt(hostsReplyPtr, hDList, hostsReqPtr);
+            goto done;
         }
     }
 
-    if (numHosts == 0) {
-        FREEUP(hDList);
-        return (LSBE_BAD_HOST);
-    }
-
-    ret = returnHostInfo(hostsReplyPtr, numHosts, hDList, hostsReqPtr);
-    FREEUP(hDList);
-    return (ret); 
-
+    if (numHosts)
+        ret = returnHostInfo(hostsReplyPtr, numHosts, hDList, hostsReqPtr);
+done:
+    free(hDList);
+    return ret;
 }
 
 static int
@@ -274,11 +249,12 @@ returnHostInfo(struct hostDataReply *hostsReplyPtr, int numHosts,
 
             getHostsByResReq(resVal, &numHosts, hDList, NULL, fromHost, &noUse);
             if (numHosts == 0) {
+                lsbFreeResVal(&resVal);
                 return (LSBE_NO_ENOUGH_HOST);
             }
             if (hostReq->options & SORT_HOST) {
                 if (candHosts == NULL)
-                    candHosts = my_calloc (HTAB_NUM_ELEMENTS(&hostTab),
+                    candHosts = my_calloc (numHosts,
                                            sizeof(struct candHost),
                                            "returnHostInfo");
                 for (i = 0; i < numHosts; i++)
@@ -291,33 +267,25 @@ returnHostInfo(struct hostDataReply *hostsReplyPtr, int numHosts,
         }
     }
     for (i = 0; i < numHosts; i++) {
-        int k, lostandfound=0;
-        if (logclass & (LC_EXEC)) {
+        int k;
+        if (logclass & LC_EXEC)
             ls_syslog(LOG_DEBUG, "%s, host[%d]'s name is %s", fname, i,
                       hDList[i]->host);
-        }
-        hInfo = &(hostsReplyPtr->hosts[hostsReplyPtr->numHosts]);
 
-
-        for(k = 0; k < hostsReplyPtr->numHosts; k++) {
-            lostandfound = 0;
-            if (strcmp(hDList[i]->host, hDList[k]->host) == 0
-                &&  strcmp(hDList[i]->host, LOST_AND_FOUND) == 0) {
-
-                struct hostInfoEnt *orgHInfo;
-                orgHInfo =  &(hostsReplyPtr->hosts[k]);
-                orgHInfo->numJobs  += hDList[i]->numJobs;
-                orgHInfo->numRUN   += hDList[i]->numRUN;
-                orgHInfo->numSSUSP += hDList[i]->numSSUSP;
-                orgHInfo->numUSUSP += hDList[i]->numUSUSP;
-                lostandfound = 1;
-                break;
+        if (strcmp(hDList[i]->host, LOST_AND_FOUND) == 0) {
+            for (k = 0; k < hostsReplyPtr->numHosts; k++)
+                if (strcmp(hostsReplyPtr->hosts[k].host, LOST_AND_FOUND) == 0)
+                    break;
+            if (k < hostsReplyPtr->numHosts) {
+                hInfo = &hostsReplyPtr->hosts[k];
+                hInfo->numJobs += hDList[i]->numJobs;
+                hInfo->numRUN += hDList[i]->numRUN;
+                hInfo->numSSUSP += hDList[i]->numSSUSP;
+                hInfo->numUSUSP += hDList[i]->numUSUSP;
+                continue;
             }
         }
-        if ( !lostandfound) {
-            copyHostInfo (hDList[i], hInfo);
-            hostsReplyPtr->numHosts++;
-        }
+        copyHostInfo(hDList[i], &hostsReplyPtr->hosts[hostsReplyPtr->numHosts++]);
     }
     lsbFreeResVal(&resVal);
     FREEUP(candHosts);

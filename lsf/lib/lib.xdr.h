@@ -18,12 +18,30 @@
 
 #ifndef LIB_XDR_H
 #define LIB_XDR_H
+#include <stddef.h>
 #include <stdint.h>
 #include "lib.hdr.h"
 
 extern bool_t xdr_time_t (XDR *, time_t *);
 #include "../intlib/outwire.h"
-extern bool_t xdr_outputSchema(XDR *, struct output_schema *, int);
+extern bool_t xdr_o_schema(XDR *, struct output_schema *, int);
+
+enum xdr_o_type {
+    XDR_O_INT,
+    XDR_O_SHORT,
+    XDR_O_FLOAT,
+    XDR_O_STRING,
+    XDR_O_TIME,
+    XDR_O_CUSTOM
+};
+
+struct xdr_o_field {
+    size_t offset;
+    enum xdr_o_type type;
+    bool_t (*codec)(XDR *, void *);
+};
+
+extern bool_t xdr_o_field(XDR *, void *, const struct xdr_o_field *);
 extern bool_t xdr_lsfRusage(XDR *, struct lsfRusage *);
 extern bool_t xdr_lvector(XDR *, float *, int);
 extern bool_t xdr_array_string(XDR *, char **, int, int);

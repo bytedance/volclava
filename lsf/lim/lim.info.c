@@ -525,7 +525,6 @@ hostInfoReq(XDR *xdrs,
     limReplyCode = LIME_NO_ERR;
     if (reqHdr->opCode == LIM_HOST_OUTPUT) {
         hostInfoReply.schema = hostInfoRequest.schema;
-        output_add(&hostInfoReply.schema, LIM_OUTPUT_HOST_NAME);
         hostInfoReply.nIndex = 0;
         for (i = 0; i < ncandidates; i++)
             hostInfoReply.hostMatrix[i].flags &= HINFO_SERVER;
@@ -590,7 +589,7 @@ Reply1:
                        replyStruct,
                        &replyHdr,
                        reqHdr->opCode == LIM_HOST_OUTPUT
-                       ? xdr_hostOutputInfoReply : xdr_hostInfoReply,
+                       ? xdr_o_limHostOutputReply : xdr_hostInfoReply,
                        0,
                        NULL)) {
         ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_encodeMsg");
