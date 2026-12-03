@@ -544,7 +544,6 @@ selectQmbdShmSyncJobs(struct jobInfoReq *jobInfoReq,
     struct gData *uGrp = NULL;
     int numJobs = 0;
     int arraysize = 0;
-    int ret = 0;
     struct uData *uPtr = NULL;
     int currentIndex = 0, startIndex;
     int i = 0;
@@ -598,12 +597,9 @@ selectQmbdShmSyncJobs(struct jobInfoReq *jobInfoReq,
         if (checkQmbdShmJobMatch((void *)metaData, jobInfoReq, allqueues,
                                  allusers, allhosts, uGrp, uPtr,
                                  searchJobName, JOB_TYPE_METADATA)) {
-            ret = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                        &arraysize);
-            if (ret != LSBE_NO_ERROR) {
-                FREEUP(joblist);
-                return ret;
-            }
+            joblist = growJobList(joblist, numJobs, &arraysize);
+            if (!joblist)
+                return LSBE_NO_MEM;
             if (jobInfoReq->options & LAST_JOB) {
                 /*
                  * The SHM ring is scanned from this qmbd reader's snapshot
@@ -766,12 +762,10 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (job->type == JGRP_NODE_ARRAY
                     && checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
-                    retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                     &arraysize);
-                    if (retError != LSBE_NO_ERROR) {
-                        FREEUP(joblist);
+                    joblist = growJobList(joblist, numJobs, &arraysize);
+                    if (!joblist) {
                         freeIdxList(idxList);
-                        return retError;
+                        return LSBE_NO_MEM;
                     }
                     joblist[numJobs++] = job;
                 }
@@ -784,24 +778,20 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                         continue;
                     if (checkQmbdShmJgrpMatch(jobInfoReq, meta, allqueues,
                                               allusers, allhosts, uGrp, idxList)) {
-                        retError = ensureJobListCapacity((void ***)&joblist,
-                                                         numJobs, &arraysize);
-                        if (retError != LSBE_NO_ERROR) {
-                            FREEUP(joblist);
+                        joblist = growJobList(joblist, numJobs, &arraysize);
+                        if (!joblist) {
                             freeIdxList(idxList);
-                            return retError;
+                            return LSBE_NO_MEM;
                         }
                         joblist[numJobs++] = meta;
                     }
                 }
             } else if (checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
-                retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                 &arraysize);
-                if (retError != LSBE_NO_ERROR) {
-                    FREEUP(joblist);
+                joblist = growJobList(joblist, numJobs, &arraysize);
+                if (!joblist) {
                     freeIdxList(idxList);
-                    return retError;
+                    return LSBE_NO_MEM;
                 }
                 joblist[numJobs++] = job;
             }

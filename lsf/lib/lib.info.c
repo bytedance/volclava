@@ -17,7 +17,6 @@
  */
 
 #include <unistd.h>
-#include "../intlib/outfields.h"
 
 #include "lib.h"
 #include "lib.xdr.h"
@@ -568,7 +567,8 @@ ls_gethostinfo_fmt(char *resReq, int *numhosts, char **hostlist,
     static struct hostInfoReply hostInfoReply;
     static struct shortLsInfo lsInfo;
     static bool_t (*prevFreeXdr)() = NULL;
-    static struct LSFHeader prevHeader;
+    struct LSFHeader replyHeader = {0};
+    bool_t (*replyXdr)() = schema ? xdr_o_limHostOutputReply : xdr_hostInfoReply;
     char   *hname;
     int    cc, i;
 
@@ -639,66 +639,45 @@ ls_gethostinfo_fmt(char *resReq, int *numhosts, char **hostlist,
     else
         strcpy(hostInfoReq.resReq, " ");
 
-    hostInfoReply.shortLsInfo = &lsInfo;
-    hostInfoReq.numHosts=0;
-    if (schema)
-        hostInfoReq.schema = *schema;
-    {
-        struct LSFHeader replyHeader;
-        int custom = schema != NULL;
+    hostInfoReq.numHosts = 0;
+    if (prevFreeXdr) {
+        xdr_lsffree(prevFreeXdr, (char *)&hostInfoReply, NULL);
+        memset(&hostInfoReply, 0, sizeof(hostInfoReply));
+        prevFreeXdr = NULL;
+    }
+
+    if (schema) {
         int capability = LIM_OUTPUT_PROBE;
 
-        if (prevFreeXdr != NULL) {
-            xdr_lsffree(prevFreeXdr, (char *)&hostInfoReply, &prevHeader);
-            memset(&hostInfoReply, 0, sizeof(hostInfoReply));
-            prevFreeXdr = NULL;
+        /* Older LIM TCP dispatchers silently drop unknown opcodes. */
+        cc = callLim_(LIM_GET_INFO, &capability, xdr_int, NULL, NULL,
+                      NULL, _USE_TCP_, &replyHeader);
+        if (cc < 0)
+            goto hostOutputDone;
+        if (replyHeader.reserved != LIM_OUTPUT_CAPABILITY) {
+            lserrno = LSE_PROTOC_LIM;
+            cc = -1;
+            goto hostOutputDone;
         }
-
+        hostInfoReq.schema = *schema;
         memset(&replyHeader, 0, sizeof(replyHeader));
-        if (custom) {
-            /*
-             * Probe whether the remote LIM supports field-selective output.
-             * Legacy LIM TCP dispatchers silently drop unknown opcodes, so we probe
-             * LIM_GET_INFO with capability payload first before invoking LIM_HOST_OUTPUT.
-             */
-            cc = callLim_(LIM_GET_INFO, &capability, xdr_int, NULL, NULL,
-                          NULL, _USE_TCP_, &replyHeader);
-            if (cc < 0)
-                goto hostOutputDone;
-            if (replyHeader.reserved != LIM_OUTPUT_CAPABILITY) {
-                lserrno = LSE_PROTOC_LIM;
-                cc = -1;
-                goto hostOutputDone;
-            }
-        }
-        if (custom) {
-            hostInfoReply.shortLsInfo = &lsInfo;
-            memset(&replyHeader, 0, sizeof(replyHeader));
-            cc = callLim_(LIM_HOST_OUTPUT, &hostInfoReq, xdr_decisionReq,
-                          &hostInfoReply, xdr_o_limHostOutputReply,
-                          NULL, _USE_TCP_, &replyHeader);
-            if (cc >= 0) {
-                prevFreeXdr = xdr_o_limHostOutputReply;
-                prevHeader = replyHeader;
-            } else {
-                xdr_lsffree(xdr_o_limHostOutputReply, (char *)&hostInfoReply, &replyHeader);
-                memset(&hostInfoReply, 0, sizeof(hostInfoReply));
-            }
-        } else {
-            hostInfoReply.shortLsInfo = &lsInfo;
-            memset(&replyHeader, 0, sizeof(replyHeader));
-            cc = callLim_(LIM_GET_HOSTINFO, &hostInfoReq, xdr_decisionReq,
-                          &hostInfoReply, xdr_hostInfoReply,
-                          NULL, _USE_TCP_, &replyHeader);
-            if (cc >= 0) {
-                prevFreeXdr = xdr_hostInfoReply;
-                prevHeader = replyHeader;
-            } else {
-                xdr_lsffree(xdr_hostInfoReply, (char *)&hostInfoReply, &replyHeader);
-                memset(&hostInfoReply, 0, sizeof(hostInfoReply));
-            }
-        }
     }
+
+    hostInfoReply.shortLsInfo = &lsInfo;
+    cc = callLim_(schema ? LIM_HOST_OUTPUT : LIM_GET_HOSTINFO,
+                  &hostInfoReq, xdr_decisionReq, &hostInfoReply, replyXdr,
+                  NULL, _USE_TCP_, &replyHeader);
+    if (cc == 0 && schema && !output_contains(&hostInfoReply.schema, schema)) {
+        lserrno = LSE_OUTPUT_FIELDS;
+        cc = -1;
+    }
+    if (cc < 0) {
+        xdr_lsffree(replyXdr, (char *)&hostInfoReply, &replyHeader);
+        memset(&hostInfoReply, 0, sizeof(hostInfoReply));
+    } else {
+        prevFreeXdr = replyXdr;
+    }
+
 hostOutputDone:
 
     for (i=0; i < hostInfoReq.numPrefs; i++)

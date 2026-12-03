@@ -1357,8 +1357,8 @@ isSelected(struct jobInfoReq *jobInfoReq, struct jData *jpbw,
 static int
 storeToJgrpList(struct jData *job, struct jgrpInfo *jgrp)
 {
-    if (ensureJobListCapacity((void ***)&jgrp->jgrpList, jgrp->numNodes,
-                              &jgrp->arraySize) != LSBE_NO_ERROR)
+    jgrp->jgrpList = growJobList(jgrp->jgrpList, jgrp->numNodes, &jgrp->arraySize);
+    if (!jgrp->jgrpList)
         return FALSE;
     jgrp->jgrpList[jgrp->numNodes++] = job;
     return TRUE;

@@ -72,11 +72,6 @@ struct indexFmt fmt1[] = {
 {  NULL,  "%7s", "*%6.1f"  , " %6.1f",      1.0 }
 }, *fmt;
 
-#define host_output_fields output_lim_fields
-
-#define NUM_HOST_OUTPUT_FIELDS \
-    ((int)(sizeof(host_output_fields) / sizeof(host_output_fields[0])))
-
 static char *
 stripSpaces(char *field)
 {
@@ -295,12 +290,6 @@ print_long(struct hostInfo *hostInfo)
     printf("\n");
 }
 
-static unitTypes
-get_unit_for_limits(void)
-{
-    return unitForLimits;
-}
-
 static const char *
 get_unit_suffix(unitTypes unit)
 {
@@ -372,8 +361,6 @@ make_resource_string(struct hostInfo *hostInfo)
         if (!resource || resource[0] == '\0')
             resource = "-";
         length = strlen(resource);
-        if (length > (size_t)-1 - needed - (i > 0 ? 1 : 0))
-            return NULL;
         needed += length + (i > 0 ? 1 : 0);
     }
 
@@ -469,13 +456,6 @@ lim_maxtmp(struct hostInfo *hostInfo, unitTypes unit, const char *resources, cha
 }
 
 static const char *
-lim_nprocs(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
-{
-    format_int(hostInfo->maxCpus, buf, buflen);
-    return buf;
-}
-
-static const char *
 lim_run_windows(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
 {
     if (hostInfo->isServer)
@@ -498,7 +478,7 @@ static const char *(*const lim_getters[OUTPUT_LIM_FIELDS_COUNT])(struct hostInfo
     [LIM_UI_SERVER] = lim_server,
     [LIM_UI_RESOURCES] = lim_resources,
     [LIM_UI_MAXTMP] = lim_maxtmp,
-    [LIM_UI_NPROCS] = lim_nprocs,
+    [LIM_UI_NPROCS] = lim_ncpus,
     [LIM_UI_RUN_WINDOWS] = lim_run_windows,
 };
 
@@ -509,11 +489,10 @@ print_o(struct hostInfo *hostInfo, int numHosts,
     cJSON *records = jsonflag ? cJSON_CreateArray() : NULL;
     cJSON *record = NULL;
     char value[MAXLINELEN];
-    unitTypes unit;
+    unitTypes unit = unitForLimits;
     int needResources, i, j;
 
-    unit = get_unit_for_limits();
-    needResources = request->selected[LIM_UI_RESOURCES];
+    needResources = output_has(&request->schema, LIM_OUTPUT_RESOURCES);
     if (jsonflag && !records) exit(-1);
     if (!jsonflag && !noheader)
         fmt_output_print_header(stdout, request);
@@ -586,7 +565,7 @@ main(int argc, char **argv)
     if (logclass & (LC_TRACE))
         ls_syslog(LOG_DEBUG, "%s: Entering this routine...", fname);
 
-    while ((achar = getopt_output(argc, argv, "hVseR:lwo:j:")) != EOF) {
+    while ((achar = getopt_output(argc, argv, "hVseR:lwo:")) != EOF) {
         switch (achar) {
             case 'h':
                 usage(argv[0]);
@@ -607,11 +586,7 @@ main(int argc, char **argv)
                 }
                 extView = TRUE;
                 continue;
-            case 'j':
-                if (strcmp(optarg, "son") != 0) {
-                    usage(argv[0]);
-                    exit(-1);
-                }
+            case OPT_JSON:
                 jsonflag = 1;
                 break;
             case 'R':
@@ -667,8 +642,8 @@ main(int argc, char **argv)
             exit(-1);
         }
         if (oflag) {
-            if (fmt_output_parse(fieldName, host_output_fields,
-                                 NUM_HOST_OUTPUT_FIELDS,
+            if (fmt_output_parse(fieldName, output_lim_fields,
+                                 OUTPUT_LIM_FIELDS_COUNT,
                                  &formatRequest, fmtErrbuf,
                                  sizeof(fmtErrbuf)) < 0) {
                 fprintf(stderr, "%s\n", fmtErrbuf);
@@ -682,7 +657,6 @@ main(int argc, char **argv)
         for ( ; optind < argc ; optind++) {
     	    if (strcmp(argv[optind],"allclusters") == 0) {
 	        options = ALL_CLUSTERS;
-	        i = 0;
                 break;
             }
             if ( (isClus = ls_isclustername(argv[optind])) < 0 ) {
@@ -697,57 +671,47 @@ main(int argc, char **argv)
                 continue;
             }
             namebufs[i] = strdup(isClus ? argv[optind] : hp->h_name);
-            if (namebufs[i] == NULL) {
+            if (!namebufs[i]) {
+                for (j = 0; j < i; j++)
+                    free(namebufs[j]);
+                free(namebufs);
                 if (oflag)
                     fmt_output_free(&formatRequest);
-                perror("strdup()");
+                lserrno = LSE_MALLOC;
+                ls_perror("strdup");
                 exit(-1);
             }
             i++;
         }
 
-        if (i == 0 && unknown == 1) {
+        if (i == 0 && unknown && !(options & ALL_CLUSTERS)) {
+            free(namebufs);
             if (oflag)
                 fmt_output_free(&formatRequest);
             exit(-1);
         }
 
-        if (i == 0) {
+        {
+            int selected = options & ALL_CLUSTERS ? 0 : i;
             TIMEIT(0, (hostinfo = ls_gethostinfo_fmt(resReq, &numhosts,
-                                                        NULL, 0, options,
+                                                        selected ? namebufs : NULL,
+                                                        selected, selected ? 0 : options,
                                                         schema)),
                    "ls_gethostinfo_fmt");
-            if (hostinfo == NULL) {
-                if (oflag && lserrno == LSE_PROTOC_LIM) {
-                    fprintf(stderr, "Server version does not support custom output.\n");
-                    exit(-1);
-                }
-                if (oflag)
-                    fmt_output_free(&formatRequest);
-                ls_perror("ls_gethostinfo()");
-                exit(-1);
-            }
-        } else {
-	    TIMEIT(0, (hostinfo = ls_gethostinfo_fmt(resReq, &numhosts,
-                                                        namebufs, i, 0,
-                                                        schema)),
-                   "ls_gethostinfo_fmt");
-	    if (hostinfo == NULL) {
-	        if (oflag && lserrno == LSE_PROTOC_LIM) {
-	            fprintf(stderr, "Server version does not support custom output.\n");
-	            exit(-1);
-	        }
-	        if (oflag)
-	            fmt_output_free(&formatRequest);
-	        ls_perror("ls_gethostinfo");
-	        exit(-1);
-	    }
         }
-
         for (j = 0; j < i; j++)
             free(namebufs[j]);
         free(namebufs);
-        namebufs = NULL;
+
+        if (!hostinfo) {
+            if (oflag)
+                fmt_output_free(&formatRequest);
+            if (oflag && lserrno == LSE_PROTOC_LIM)
+                fprintf(stderr, "Server version does not support custom output.\n");
+            else
+                ls_perror("ls_gethostinfo");
+            exit(-1);
+        }
 
         if (oflag) {
             print_o(hostinfo, numhosts, &formatRequest, noheader);

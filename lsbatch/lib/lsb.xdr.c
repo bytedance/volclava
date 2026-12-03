@@ -26,7 +26,6 @@
 
 #include "lsb.h"
 #include "lib.xdr.h"
-#include "../../lsf/intlib/outfields.h"
 
 static int    allocLoadIdx(float **sched, float **stop, int *outSize, int size);
 
@@ -137,8 +136,10 @@ xdr_submitReq (XDR *xdrs, struct submitReq *submitReq, struct LSFHeader *hdr)
     if (xdrs->x_op == XDR_DECODE && submitReq->numAskedHosts > 0) {
 	submitReq->askedHosts = (char **)
 		calloc(submitReq->numAskedHosts, sizeof (char *));
-	if (submitReq->askedHosts == NULL)
+	if (submitReq->askedHosts == NULL) {
+	    submitReq->numAskedHosts = 0;
 	    return (FALSE);
+	}
     }
 
 
@@ -407,6 +408,13 @@ xdr_modifyReq (XDR *xdrs, struct  modifyReq *modifyReq, struct LSFHeader *hdr)
 
 }
 
+static bool_t
+xdr_o_jobSchema(XDR *xdrs, struct output_schema *schema)
+{
+    return xdr_o_schema(xdrs, schema, JOB_WIRE_COUNT) &&
+           !output_has(schema, JOB_WIRE_RESERVED_19);
+}
+
 bool_t
 xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
 {
@@ -446,7 +454,7 @@ xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
 	jobId32To64(&jobInfoReq->jobId,jobArrId,jobArrElemId);
     }
     if (hasOutputFields) {
-        if (!xdr_o_schema(xdrs, &jobInfoReq->schema, JOB_WIRE_COUNT))
+        if (!xdr_o_jobSchema(xdrs, &jobInfoReq->schema))
             return (FALSE);
     }
 
@@ -1287,7 +1295,6 @@ static const struct xdr_o_field xdr_o_jobFields[JOB_WIRE_COUNT] = {
     [JOB_OUTPUT_MAX_MEM] = {offsetof(struct jobInfoEnt, maxMem), XDR_O_INT},
     [JOB_OUTPUT_AVG_MEM] = {offsetof(struct jobInfoEnt, avgMem), XDR_O_INT},
     [JOB_OUTPUT_HOST_SPEC] = {offsetof(struct jobInfoEnt, submit.hostSpec), XDR_O_CUSTOM, xdr_o_hostSpec},
-    [JOB_OUTPUT_USAGE_TIME] = {offsetof(struct jobInfoEnt, jRusageUpdateTime), XDR_O_TIME},
     [JOB_OUTPUT_ARRAY_INFO] = {0, XDR_O_CUSTOM, xdr_o_jobArrayInfo},
 };
 
@@ -1316,7 +1323,7 @@ bool_t
 xdr_o_jobOutputHead(XDR *xdrs, struct jobOutputHead *head, struct LSFHeader *hdr)
 {
     return xdr_jobInfoHead(xdrs, head->info, hdr) &&
-           xdr_o_schema(xdrs, &head->schema, JOB_WIRE_COUNT);
+           xdr_o_jobSchema(xdrs, &head->schema);
 }
 
 bool_t

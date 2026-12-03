@@ -1146,7 +1146,7 @@ extern int                  newJob(struct submitReq *,
 extern int                  chkAskedHosts(int, char **, int, int *,
                                           struct askedHost **,
                                           int *, int *, int);
-extern int ensureJobListCapacity(void ***, int, int *);
+extern void *growJobList(void *, int, int *);
 extern int                  selectJobs(struct jobInfoReq *,
                                       struct jData ***, int *);
 extern int                  signalJob(struct signalReq *, struct lsfAuth *);
@@ -1306,6 +1306,8 @@ extern int                  do_hostInfoReq(XDR *, int, struct sockaddr_in *,
 extern int                  do_jobPeekReq(XDR *, int, struct sockaddr_in *,
                                           char *, struct LSFHeader *,
                                           struct lsfAuth *);
+extern int                  do_outputReq(XDR *, int, struct sockaddr_in *,
+                                            struct LSFHeader *, int);
 extern int                  do_jobInfoReq(XDR *, int, struct sockaddr_in *,
                                           struct LSFHeader *, int);
 extern int                  do_queueInfoReq(XDR *, int, struct sockaddr_in *,
@@ -1679,7 +1681,5 @@ extern void                 detachJobMergedResReqEntry(struct jShared *);
 extern void                 detachJobEffeResReqEntry(struct jData *);
 extern char*                resVal2Str(struct resVal *resVal);
 extern struct resVal*       dupResVal(struct resVal *src);
-
-extern int do_outputReq(XDR *, int, struct sockaddr_in *, struct LSFHeader *, int);
 
 #endif

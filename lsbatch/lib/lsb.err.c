@@ -40,7 +40,7 @@ static int lsb_errmsg_ID[] = {
      210, 211, 212, 213, 214, 215, 216, 217, 218, 219,
      220, 221, 222, 223, 224, 225, 226, 227, 228, 229,
      230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
-     240, 241, 242, 243, 244, 245, 246
+     240, 241, 242, 243, 244, 245, 246, 247
 };
 #endif
 
@@ -205,6 +205,7 @@ char   *lsb_errmsg[] = {
 /*145*/  "The operation could exceed configured general resource limits",      /* catgets 245 */
 
 /*146*/  "Query reply exceeds the frame or memory budget", /* catgets 246 */
+/*147*/  "Server reply is missing requested output fields", /* catgets 247 */
 
 /* when you add a new message here, remember two things: first do not
  * forget to add "," after the error message; second, add its catgets

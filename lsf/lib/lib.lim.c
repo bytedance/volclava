@@ -131,7 +131,8 @@ callLim_(enum limReqCode reqCode,
     switch (limReplyCode) {
         case LIME_NO_ERR:
             if (drecv != NULL) {
-                if (! (*xdr_rfunc) (&xdrs, drecv, &replyHdr)) {
+                if (!(*xdr_rfunc)(&xdrs, drecv, &replyHdr) ||
+                    (reqCode == LIM_HOST_OUTPUT && XDR_GETPOS(&xdrs) != replyHdr.length)) {
                     xdr_destroy(&xdrs);
                     if (options & _USE_TCP_)
                         FREEUP(repBuf);
@@ -142,8 +143,6 @@ callLim_(enum limReqCode reqCode,
             xdr_destroy(&xdrs);
             if (options & _USE_TCP_)
                 FREEUP(repBuf);
-            if (hdr != NULL)
-                *hdr = replyHdr;
             return (0);
 
         default:

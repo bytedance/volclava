@@ -260,10 +260,7 @@ returnHostInfo(struct hostDataReply *hostsReplyPtr, int numHosts,
                 return (LSBE_NO_ENOUGH_HOST);
             }
             if (hostReq->options & SORT_HOST) {
-                if (candHosts == NULL)
-                    candHosts = my_calloc (numHosts,
-                                           sizeof(struct candHost),
-                                           "returnHostInfo");
+                candHosts = my_calloc(numHosts, sizeof(*candHosts), fname);
                 for (i = 0; i < numHosts; i++)
                     candHosts[i].hData = hDList[i];
 

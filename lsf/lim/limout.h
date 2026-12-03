@@ -39,8 +39,6 @@ struct decisionReq {
     struct output_schema schema;
 };
 
-
-
 struct placeReply {
     int   numHosts;
     struct placeInfo *placeInfo;

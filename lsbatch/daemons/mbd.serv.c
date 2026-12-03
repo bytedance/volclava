@@ -479,8 +479,6 @@ do_jobInfoReq(XDR *xdrs,
         if (reqHdr->opCode == BATCH_OUTPUT) {
             schema = &outputHead.schema;
             *schema = jobInfoReq.schema;
-            output_add(schema, JOB_OUTPUT_USER);
-            output_add(schema, JOB_OUTPUT_PROJ_NAME);
         }
         requestOptions = jobInfoReq.options;
         syncJobInfoReq = jobInfoReq;
@@ -1123,7 +1121,7 @@ xdr_o_encode_stat(XDR *xdrs, struct job_output_source *src)
 static bool_t
 xdr_o_encode_queue(XDR *xdrs, struct job_output_source *src)
 {
-    char *value = src->live ? src->live->qPtr->queue : src->cached->jobBill->queue;
+    char *value = src->live ? src->live->qPtr->queue : src->bill->queue;
     return xdr_var_string(xdrs, &value);
 }
 
@@ -1182,7 +1180,7 @@ xdr_o_encode_cpu_used(XDR *xdrs, struct job_output_source *src)
 {
     float value = src->live ? src->live->cpuTime : src->cached->cpuTime;
     if (value <= 0)
-        value = src->usage->utime + src->usage->stime;
+        value = (double)src->usage->utime + src->usage->stime;
     return xdr_float(xdrs, &value);
 }
 
@@ -1257,13 +1255,6 @@ xdr_o_encode_host_spec(XDR *xdrs, struct job_output_source *src)
 }
 
 static bool_t
-xdr_o_encode_usage_time(XDR *xdrs, struct job_output_source *src)
-{
-    time_t value = src->live ? src->live->jRusageUpdateTime : src->cached->jRusageUpdateTime;
-    return xdr_time_t(xdrs, &value);
-}
-
-static bool_t
 xdr_o_encode_array_info(XDR *xdrs, struct job_output_source *src)
 {
     if (src->cached)
@@ -1293,7 +1284,6 @@ static bool_t (*const xdr_o_jobEncoders[JOB_WIRE_COUNT])(XDR *, struct job_outpu
     [JOB_OUTPUT_MAX_MEM] = xdr_o_encode_max_mem,
     [JOB_OUTPUT_AVG_MEM] = xdr_o_encode_avg_mem,
     [JOB_OUTPUT_HOST_SPEC] = xdr_o_encode_host_spec,
-    [JOB_OUTPUT_USAGE_TIME] = xdr_o_encode_usage_time,
     [JOB_OUTPUT_ARRAY_INFO] = xdr_o_encode_array_info,
 };
 
@@ -1361,36 +1351,43 @@ transcodeJobOutput(char *packet, int length, int remain, char **output,
     struct job_output_source src = {NULL, &job, &bill, &job.runRusage, schema};
     struct LSFHeader hdr;
     XDR xdrs;
-    int result = -1, i;
+    const struct {
+        char **target;
+        size_t size;
+    } borrowed[] = {
+        {&bill.fromHost, MAXHOSTNAMELEN + 1},
+        {&bill.jobFile, MAXFILENAMELEN + 1},
+        {&bill.inFile, MAXFILENAMELEN + 1},
+        {&bill.outFile, MAXFILENAMELEN + 1},
+        {&bill.errFile, MAXFILENAMELEN + 1},
+        {&bill.inFileSpool, MAXFILENAMELEN + 1},
+        {&bill.commandSpool, MAXFILENAMELEN + 1},
+        {&bill.hostSpec, MAXHOSTNAMELEN + 1},
+        {&bill.chkpntDir, MAXFILENAMELEN + 1},
+        {&bill.subHomeDir, MAXFILENAMELEN + 1},
+        {&bill.submitCwd, MAXFILENAMELEN + 1},
+        {&bill.cwd, MAXFILENAMELEN + 1},
+        {&job.userName, MAXLSFNAMELEN + 1},
+    };
+    char *scratch, *cursor;
+    size_t field, scratchSize = 0;
+    int i, result = -1;
+
+    for (field = 0; field < sizeof(borrowed) / sizeof(borrowed[0]); field++)
+        scratchSize += borrowed[field].size;
+    scratch = malloc(scratchSize);
+    if (!scratch)
+        return XDR_REPLY_NO_MEMORY;
+
     memset(&job, 0, sizeof(job));
     memset(&bill, 0, sizeof(bill));
     job.jobBill = &bill;
-    bill.fromHost = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.fromHost) goto cleanup;
-    bill.jobFile = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.jobFile) goto cleanup;
-    bill.inFile = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.inFile) goto cleanup;
-    bill.outFile = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.outFile) goto cleanup;
-    bill.errFile = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.errFile) goto cleanup;
-    bill.inFileSpool = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.inFileSpool) goto cleanup;
-    bill.commandSpool = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.commandSpool) goto cleanup;
-    bill.hostSpec = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.hostSpec) goto cleanup;
-    bill.chkpntDir = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.chkpntDir) goto cleanup;
-    bill.subHomeDir = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.subHomeDir) goto cleanup;
-    bill.submitCwd = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.submitCwd) goto cleanup;
-    bill.cwd = calloc(1, MAXFILENAMELEN + MAXHOSTNAMELEN + 1);
-    if (!bill.cwd) goto cleanup;
-    job.userName = calloc(1, MAXLSFNAMELEN + 1);
-    if (!job.userName) goto cleanup;
+    cursor = scratch;
+    for (field = 0; field < sizeof(borrowed) / sizeof(borrowed[0]); field++) {
+        *borrowed[field].target = cursor;
+        cursor += borrowed[field].size;
+    }
+
     xdrmem_create(&xdrs, packet, length, XDR_DECODE);
     if (!xdr_LSFHeader(&xdrs, &hdr) ||
         !xdr_jobInfoReply(&xdrs, &job, &hdr)) {
@@ -1400,11 +1397,14 @@ transcodeJobOutput(char *packet, int length, int remain, char **output,
     xdr_destroy(&xdrs);
     result = encodeJobOutput(&src, remain, output);
 cleanup:
+    /* Detach the borrowed buffers before freeing decoded allocations. */
+    for (field = 0; field < sizeof(borrowed) / sizeof(borrowed[0]); field++)
+        *borrowed[field].target = NULL;
     freeSubmitReq(&bill);
+    free(scratch);
     if (job.toHosts)
         for (i = 0; i < job.numToHosts; i++) free(job.toHosts[i]);
     free(job.toHosts);
-    free(job.userName);
     free(job.parentGroup);
     free(job.jName);
     free(job.execHome);

@@ -130,6 +130,7 @@ char *ls_errmsg[] = {
     /* 99 */  "A epoll system call failed",
     /* 100 */ "A poll system call failed",
     /* 101 */ "Query reply exceeds the frame or memory budget",
+    /* 102 */ "Server reply is missing requested output fields",
 };
 
 void

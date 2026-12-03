@@ -17,7 +17,6 @@
  */
 
 #include <unistd.h>
-#include "../../lsf/intlib/outfields.h"
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <string.h>
@@ -144,8 +143,8 @@ lsb_queueinfo_fmt(char **queues, int *numQueues, char *hosts, char *users,
     requestSize = sizeof(struct infoReq)
                   + (size_t)cc * (MAXHOSTNAMELEN + 1)
                   + strlen(queueInfoReq.resReq) + 116;
-    if (requestSize > UINT_MAX
-        || (request_buf = malloc(requestSize)) == NULL) {
+    request_buf = malloc(requestSize);
+    if (!request_buf) {
         free(queueInfoReq.names);
         lsberrno = LSBE_NO_MEM;
         return(NULL);
@@ -192,7 +191,8 @@ lsb_queueinfo_fmt(char **queues, int *numQueues, char *hosts, char *users,
             xdr_lsffree(xdr_o_queueOutputReply, (char *)outputReply, &hdr);
             memset(outputReply, 0, sizeof(*outputReply));
             xdrmem_create(&xdrs2, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-            i = xdr_o_queueOutputReply(&xdrs2, outputReply, &hdr);
+            i = xdr_o_queueOutputReply(&xdrs2, outputReply, &hdr) &&
+                XDR_GETPOS(&xdrs2) == (u_int)cc;
             xdr_destroy(&xdrs2);
             free(reply_buf);
             if (!i) {
@@ -202,6 +202,11 @@ lsb_queueinfo_fmt(char **queues, int *numQueues, char *hosts, char *users,
             }
             if (lsberrno == LSBE_BAD_QUEUE) {
                 *numQueues = outputReply->badQueue;
+                return NULL;
+            }
+            if (!output_contains(&outputReply->schema, schema)) {
+                xdr_lsffree(xdr_o_queueOutputReply, (char *)outputReply, &hdr);
+                lsberrno = LSBE_OUTPUT_FIELDS;
                 return NULL;
             }
             *numQueues = outputReply->numQueues;

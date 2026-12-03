@@ -41,7 +41,7 @@ enum job_wire_index {
     JOB_OUTPUT_MAX_MEM = 16,
     JOB_OUTPUT_AVG_MEM = 17,
     JOB_OUTPUT_HOST_SPEC = 18,
-    JOB_OUTPUT_USAGE_TIME = 19, /* Kept for clients that request the timestamp. */
+    JOB_WIRE_RESERVED_19 = 19, /* Former usage timestamp field. */
     JOB_OUTPUT_ARRAY_INFO = 20,
     JOB_WIRE_COUNT
 };
@@ -111,17 +111,11 @@ enum lim_wire_index {
     LIM_WIRE_COUNT
 };
 
-/* Size storage from the supported domains, independently of machine word size. */
-union output_domain_sizes {
-    char job[JOB_WIRE_COUNT];
-    char host[HOST_WIRE_COUNT];
-    char queue[QUEUE_WIRE_COUNT];
-    char lim[LIM_WIRE_COUNT];
-};
+#define OUTPUT_SCHEMA_MAX_FIELDS QUEUE_WIRE_COUNT
 
 struct output_schema {
     int count;
-    int index[sizeof(union output_domain_sizes)];
+    int index[OUTPUT_SCHEMA_MAX_FIELDS];
 };
 
 static inline int
@@ -132,6 +126,17 @@ output_has(const struct output_schema *schema, int index)
         if (schema->index[i] == index)
             return 1;
     return 0;
+}
+
+static inline int
+output_contains(const struct output_schema *reply, const struct output_schema *request)
+{
+    int i;
+
+    for (i = 0; i < request->count; i++)
+        if (!output_has(reply, request->index[i]))
+            return 0;
+    return 1;
 }
 
 /* Callers add known domain members to a validated or empty schema. */

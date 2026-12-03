@@ -515,12 +515,6 @@ hostInfoReq(XDR *xdrs,
             infoPtr->maxSwap = candidates[i]->statInfo.maxSwap;
             infoPtr->maxTmp  = candidates[i]->statInfo.maxTmp;
             infoPtr->nDisks  = candidates[i]->statInfo.nDisks;
-        } else {
-            infoPtr->maxCpus = 0;
-            infoPtr->maxMem  = 0;
-            infoPtr->maxSwap = 0;
-            infoPtr->maxTmp  = 0;
-            infoPtr->nDisks  = 0;
         }
         infoPtr->resBitMaps = candidates[i]->resBitMaps;
         infoPtr->nRInt = resourceWords;

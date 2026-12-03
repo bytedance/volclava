@@ -17,7 +17,6 @@
  */
 
 #include <unistd.h>
-#include "../../lsf/intlib/outfields.h"
 #include <sys/types.h>
 #include <netdb.h>
 #include <string.h>
@@ -146,8 +145,8 @@ lsb_hostinfo_ex_fmt(char **hosts, int *numHosts, char *resReq, int options,
     requestSize = sizeof(struct infoReq)
                   + (size_t)cc * (MAXHOSTNAMELEN + 1)
                   + strlen(hostInfoReq.resReq) + 116;
-    if (requestSize > UINT_MAX
-        || (request_buf = malloc(requestSize)) == NULL) {
+    request_buf = malloc(requestSize);
+    if (!request_buf) {
         free(hostInfoReq.names);
         lsberrno = LSBE_NO_MEM;
         return(NULL);
@@ -194,7 +193,8 @@ lsb_hostinfo_ex_fmt(char **hosts, int *numHosts, char *resReq, int options,
             xdr_lsffree(xdr_o_hostOutputReply, (char *)outputReply, &hdr);
             memset(outputReply, 0, sizeof(*outputReply));
             xdrmem_create(&xdrs, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-            i = xdr_o_hostOutputReply(&xdrs, outputReply, &hdr);
+            i = xdr_o_hostOutputReply(&xdrs, outputReply, &hdr) &&
+                XDR_GETPOS(&xdrs) == (u_int)cc;
             xdr_destroy(&xdrs);
             free(reply_buf);
             if (!i) {
@@ -204,6 +204,11 @@ lsb_hostinfo_ex_fmt(char **hosts, int *numHosts, char *resReq, int options,
             }
             if (lsberrno == LSBE_BAD_HOST) {
                 *numHosts = outputReply->badHost;
+                return NULL;
+            }
+            if (!output_contains(&outputReply->schema, schema)) {
+                xdr_lsffree(xdr_o_hostOutputReply, (char *)outputReply, &hdr);
+                lsberrno = LSBE_OUTPUT_FIELDS;
                 return NULL;
             }
             *numHosts = outputReply->numHosts;

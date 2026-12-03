@@ -120,9 +120,4 @@ extern const struct fmt_field_def output_host_fields[OUTPUT_HOST_FIELDS_COUNT];
 extern const struct fmt_field_def output_queue_fields[OUTPUT_QUEUE_FIELDS_COUNT];
 extern const struct fmt_field_def output_lim_fields[OUTPUT_LIM_FIELDS_COUNT];
 
-#define OUTPUT_FIELD_COUNT(table) ((int)(sizeof(table) / sizeof((table)[0])))
-/* Compatibility entry points accepting canonical names or aliases. */
-void fmt_named_schema(const char *, const struct fmt_field_def *, int,
-                      struct output_schema *);
-
 #endif
