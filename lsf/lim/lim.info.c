@@ -385,17 +385,16 @@ hostInfoReq(XDR *xdrs,
             int s)
 {
     static char fname[]="hostInfoReq";
-    char *buf;
-    XDR  xdrs2;
+    char *buf = NULL;
     enum limReplyCode limReplyCode;
     struct hostInfoReply hostInfoReply;
     struct shortLsInfo outputInfo;
     struct decisionReq hostInfoRequest;
     struct resVal resVal;
-    int i, ncandidates, cc, propt, bufSize;
-    size_t outputSize;
+    int i, ncandidates, cc, propt, resourceWords, length;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    int compact = reqHdr->opCode == LIM_HOST_OUTPUT;
     struct LSFHeader replyHdr;
-    char  *replyStruct;
     char  fromEligible, clName;
     struct tclHostData tclHostData;
 
@@ -478,6 +477,27 @@ hostInfoReq(XDR *xdrs,
     hostInfoReply.shortLsInfo = getCShortInfo(reqHdr);
     hostInfoReply.nHost = ncandidates;
     hostInfoReply.nIndex = allInfo.numIndx;
+    resourceWords = MIN(GET_INTNUM(allInfo.nRes),
+                        GET_INTNUM(hostInfoReply.shortLsInfo->nRes) +
+                        GET_INTNUM(hostInfoReply.nIndex));
+    if (compact) {
+        hostInfoReply.schema = hostInfoRequest.schema;
+        hostInfoReply.nIndex = 0;
+        outputInfo = *hostInfoReply.shortLsInfo;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_TYPE))
+            outputInfo.nTypes = 0;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_MODEL))
+            outputInfo.nModels = 0;
+        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_RESOURCES))
+            outputInfo.nRes = 0;
+        hostInfoReply.shortLsInfo = &outputInfo;
+        /* Host resource bits are indexed by the short resource-name table. */
+        resourceWords = outputInfo.nRes ? GET_INTNUM(outputInfo.nRes) : 0;
+    }
+    if (!xdr_budget_take(&budget, ncandidates, sizeof(struct shortHInfo))) {
+        limReplyCode = LIME_REPLY_TOO_LARGE;
+        goto Reply;
+    }
     hostInfoReply.hostMatrix = calloc(ncandidates,
                                       sizeof (struct shortHInfo));
     if (hostInfoReply.hostMatrix == NULL) {
@@ -495,20 +515,18 @@ hostInfoReq(XDR *xdrs,
             infoPtr->maxSwap = candidates[i]->statInfo.maxSwap;
             infoPtr->maxTmp  = candidates[i]->statInfo.maxTmp;
             infoPtr->nDisks  = candidates[i]->statInfo.nDisks;
-            infoPtr->resBitMaps = candidates[i]->resBitMaps;
-            infoPtr->nRInt = GET_INTNUM(allInfo.nRes);
         } else {
             infoPtr->maxCpus = 0;
             infoPtr->maxMem  = 0;
             infoPtr->maxSwap = 0;
             infoPtr->maxTmp  = 0;
             infoPtr->nDisks  = 0;
-            infoPtr->resBitMaps = candidates[i]->resBitMaps;
-            infoPtr->nRInt = GET_INTNUM(allInfo.nRes);
         }
+        infoPtr->resBitMaps = candidates[i]->resBitMaps;
+        infoPtr->nRInt = resourceWords;
         infoPtr->hTypeIndx  = candidates[i]->hTypeNo;
         infoPtr->hModelIndx = candidates[i]->hModelNo;
-        infoPtr->resClass   = candidates[i]->resClass;
+        infoPtr->resClass   = resourceWords ? candidates[i]->resClass : 0;
         infoPtr->windows    = candidates[i]->windows;
         strcpy(infoPtr->hostName, candidates[i]->hostName);
         infoPtr->busyThreshold = candidates[i]->busyThreshold;
@@ -516,111 +534,47 @@ hostInfoReq(XDR *xdrs,
             infoPtr->flags = 0;
         else
             infoPtr->flags = HINFO_SERVER;
-        if (definedSharedResource(candidates[i], &allInfo) == TRUE) {
+        if (!compact && definedSharedResource(candidates[i], &allInfo)) {
             infoPtr->flags |= HINFO_SHARED_RESOURCE;
         }
         infoPtr->rexPriority = candidates[i]->rexPriority;
     }
 
     limReplyCode = LIME_NO_ERR;
-    if (reqHdr->opCode == LIM_HOST_OUTPUT) {
-        hostInfoReply.schema = hostInfoRequest.schema;
-        hostInfoReply.nIndex = 0;
-        for (i = 0; i < ncandidates; i++)
-            hostInfoReply.hostMatrix[i].flags &= HINFO_SERVER;
-        outputInfo = *hostInfoReply.shortLsInfo;
-        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_TYPE))
-            outputInfo.nTypes = 0;
-        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_MODEL))
-            outputInfo.nModels = 0;
-        if (!output_has(&hostInfoReply.schema, LIM_OUTPUT_RESOURCES))
-            outputInfo.nRes = 0;
-        hostInfoReply.shortLsInfo = &outputInfo;
-    }
 Reply:
     for (i = 0; i < hostInfoRequest.numPrefs; i++)
         free(hostInfoRequest.preferredHosts[i]);
     free(hostInfoRequest.preferredHosts);
 
 Reply1:
-    freeResVal (&resVal);
-    initLSFHeader_(&replyHdr);
-    replyHdr.opCode  = (short) limReplyCode;
-    replyHdr.refCode = reqHdr->refCode;
-
-    if (limReplyCode == LIME_NO_ERR) {
-        replyStruct = (char *)&hostInfoReply;
-        bufSize = ALIGNWORD_(MSGSIZE
-                             + hostInfoReply.nHost * (128 + hostInfoReply.nIndex*4));
-        bufSize = MAX(bufSize, 4*MSGSIZE);
-        if (reqHdr->opCode == LIM_HOST_OUTPUT) {
-            struct shortLsInfo *info = hostInfoReply.shortLsInfo;
-            outputSize = sizeof(hostInfoReply.schema) + 128 + (size_t)(info->nTypes + info->nModels + info->nRes)
-                                    * (MAXLSFNAMELEN + 16);
-            for (i = 0; i < hostInfoReply.nHost; i++) {
-                struct shortHInfo *row = &hostInfoReply.hostMatrix[i];
-                size_t rowSize = MAXHOSTNAMELEN + 128 +
-                    (size_t)row->nRInt * 4 + strlen(row->windows ? row->windows : "");
-                if (outputSize > INT_MAX || rowSize > INT_MAX - outputSize) {
-                    free(hostInfoReply.hostMatrix);
-                    errorBack(from, reqHdr, LIME_NO_MEM, s);
-                    return;
-                }
-                outputSize += rowSize;
-            }
-            bufSize = (int)outputSize;
-        }
-    } else {
-        replyStruct = NULL;
-        bufSize = 512;
-    }
-
-    buf = malloc(bufSize);
-    if (!buf) {
-        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "malloc");
-        if (limReplyCode == LIME_NO_ERR)
-            free(hostInfoReply.hostMatrix);
-        return ;
-    }
-
-    xdrmem_create(&xdrs2, buf, bufSize, XDR_ENCODE);
-
-    if (!xdr_encodeMsg(&xdrs2,
-                       replyStruct,
-                       &replyHdr,
-                       reqHdr->opCode == LIM_HOST_OUTPUT
-                       ? xdr_o_limHostOutputReply : xdr_hostInfoReply,
-                       0,
-                       NULL)) {
-        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_encodeMsg");
-        xdr_destroy(&xdrs2);
-        if (limReplyCode == LIME_NO_ERR)
-            free(hostInfoReply.hostMatrix);
+    freeResVal(&resVal);
+    if (limReplyCode != LIME_NO_ERR) {
+        errorBack(from, reqHdr, limReplyCode, s);
         return;
     }
-
-    if (limReplyCode == LIME_NO_ERR)
-        free(hostInfoReply.hostMatrix);
+    initLSFHeader_(&replyHdr);
+    replyHdr.opCode = LIME_NO_ERR;
+    replyHdr.refCode = reqHdr->refCode;
+    length = xdr_encodeReply(&buf, (char *)&hostInfoReply, &replyHdr,
+                             compact ? xdr_o_limHostOutputReply : xdr_hostInfoReply,
+                             s < 0 ? 65507 - LSF_HEADER_LEN : LSF_MAX_FRAME_BODY);
+    free(hostInfoReply.hostMatrix);
+    if (length < 0) {
+        limReplyCode = length == XDR_REPLY_TOO_LARGE ? LIME_REPLY_TOO_LARGE :
+                       length == XDR_REPLY_NO_MEMORY ? LIME_NO_MEM : LIME_BAD_DATA;
+        errorBack(from, reqHdr, limReplyCode, s);
+        return;
+    }
 
     if (s < 0)
-        cc = chanSendDgram_(limSock, buf, XDR_GETPOS(&xdrs2), from);
+        cc = chanSendDgram_(limSock, buf, length, from);
     else
-        cc = chanWrite_(s, buf, XDR_GETPOS(&xdrs2));
-
+        cc = chanWrite_(s, buf, length);
     free(buf);
 
-    if (cc < 0) {
-        ls_syslog(LOG_ERR, "\
-%s: Failed in sending lshosts reply to %s len %d: %m",
-                  __func__,
-                  sockAdd2Str_(from),
-                  XDR_GETPOS(&xdrs2));
-        xdr_destroy(&xdrs2);
-        return;
-    }
-
-    xdr_destroy(&xdrs2);
-    return;
+    if (cc != length)
+        ls_syslog(LOG_ERR, "%s: failed sending %d bytes to %s: %m",
+                  fname, length, sockAdd2Str_(from));
 
 }
 

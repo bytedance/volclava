@@ -694,7 +694,8 @@ struct hostEntryLog {
 #define LSE_HOST_EXIST          98
 #define LSE_EPOLL_SYS           99
 #define LSE_POLL_SYS           100
-#define LSE_NERR               101
+#define LSE_REPLY_TOO_LARGE    101
+#define LSE_NERR               102
 
 #define LSE_ISBAD_RESREQ(s)     (((s) == LSE_BAD_EXP)                   \
                                  || ((s) == LSE_UNKWN_RESNAME)          \

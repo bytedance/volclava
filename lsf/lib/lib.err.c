@@ -129,6 +129,7 @@ char *ls_errmsg[] = {
     /* 98 */  "Migrant host already known to master LIM",
     /* 99 */  "A epoll system call failed",
     /* 100 */ "A poll system call failed",
+    /* 101 */ "Query reply exceeds the frame or memory budget",
 };
 
 void

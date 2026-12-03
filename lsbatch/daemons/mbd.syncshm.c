@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Bytedance Ltd. and/or its affiliates
  */
 #include "mbd.h"
+#include "../../lsf/lib/lib.xdr.h"
 #include "mbd.query.h"
 
 #include <errno.h>
@@ -1015,18 +1016,20 @@ chanWriteQmbdShmJobOutput(int chfd, struct jobMetaData *meta, int remain,
     int length, result = -1;
 
     if (getShmJobSpans(meta, &spans) < 0)
-        return -1;
+        return sendJobOutputError(chfd, XDR_REPLY_INVALID);
     if (spans.secondLen) {
         joined = malloc(meta->xdrLen);
         if (!joined)
-            return -1;
+            return sendJobOutputError(chfd, XDR_REPLY_NO_MEMORY);
         memcpy(joined, spans.first, spans.firstLen);
         memcpy(joined + spans.firstLen, spans.second, spans.secondLen);
     }
     length = transcodeJobOutput(joined ? joined : spans.first, meta->xdrLen,
                                 remain, &output, schema);
     free(joined);
-    if (length > 0 && chanWriteNonBlock_(chfd, output, length, DEF_WRITE_TIMEOUT) == length)
+    if (length < 0)
+        return sendJobOutputError(chfd, length);
+    if (chanWriteNonBlock_(chfd, output, length, DEF_WRITE_TIMEOUT) == length)
         result = 0;
     free(output);
     return result;

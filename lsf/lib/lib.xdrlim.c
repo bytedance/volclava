@@ -84,6 +84,7 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
     char *sp1 = decisionReqPtr->hostType;
     char *sp2 = decisionReqPtr->resReq;
     int hasOutputFields = hdr && hdr->opCode == LIM_HOST_OUTPUT;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
     int i;
 
     if (xdrs->x_op == XDR_FREE) {
@@ -111,9 +112,13 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
     }
 
 
-    if (xdrs->x_op == XDR_DECODE) {
-        decisionReqPtr->preferredHosts =
-            (char **) calloc(decisionReqPtr->numPrefs, sizeof (char *));
+    if (decisionReqPtr->numHosts < 0 || decisionReqPtr->numPrefs < 0 ||
+        !xdr_has_elements(xdrs, (size_t)decisionReqPtr->numPrefs + hasOutputFields, 4) ||
+        !xdr_budget_take(&budget, decisionReqPtr->numPrefs, sizeof(char *)))
+        return FALSE;
+
+    if (xdrs->x_op == XDR_DECODE && decisionReqPtr->numPrefs) {
+        decisionReqPtr->preferredHosts = calloc(decisionReqPtr->numPrefs, sizeof(char *));
         if (decisionReqPtr->preferredHosts == NULL)
             return (FALSE);
     }
@@ -310,62 +315,80 @@ freeLegacyHostInfoReplySlab(struct shortHInfo **memp,
     }
 }
 
+struct legacyHostDimensions {
+    int indices, resources;
+    size_t bitmapWords;
+};
+
+static bool_t xdr_shortHInfo(XDR *, struct shortHInfo *, struct LSFHeader *, char *);
+
 bool_t
 xdr_hostInfoReply(XDR *xdrs, struct hostInfoReply *hostInfoReply,
                   struct LSFHeader *hdr)
 {
     int i, status;
     static struct shortHInfo *memp = NULL;
+    const size_t windowBytes = ALIGNWORD_(MAXLINELEN + 1);
+    struct legacyHostDimensions dims;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT, rowBudget = XDR_QUERY_MEMORY_LIMIT;
+    size_t vectorBytes, bitmapBytes, rows;
 
     if (xdrs->x_op == XDR_FREE) {
         freeLegacyHostInfoReplySlab(&memp, hostInfoReply, hdr);
         return TRUE;
     }
 
-    if (!(xdr_int(xdrs, &hostInfoReply->nHost) &&
-          xdr_int(xdrs, &hostInfoReply->nIndex)))
-        return (FALSE);
+    if (!xdr_int(xdrs, &hostInfoReply->nHost) ||
+        !xdr_int(xdrs, &hostInfoReply->nIndex) ||
+        hostInfoReply->nHost < 0 || hostInfoReply->nIndex < 0)
+        return FALSE;
+    if (!xdr_shortLsInfo(xdrs, hostInfoReply->shortLsInfo, hdr))
+        return FALSE;
 
-    if (!xdr_shortLsInfo(xdrs, hostInfoReply->shortLsInfo, hdr)) {
-        return(FALSE);
-    }
-    if (xdrs->x_op == XDR_DECODE) {
-        int shISize, matSize, vecSize, resSize;
-        char *currp;
-
-        if (memp) {
-            FREEUP(memp);
-            memp = NULL;
-        }
-
-        shISize = ALIGNWORD_(hostInfoReply->nHost * sizeof(struct shortHInfo));
-        vecSize = ALIGNWORD_(hostInfoReply->nIndex * sizeof(float));
-        resSize = (GET_INTNUM(hostInfoReply->shortLsInfo->nRes)
-                   + GET_INTNUM(hostInfoReply->nIndex)) * sizeof(int);
-        matSize = ALIGNWORD_(hostInfoReply->nHost * (vecSize + resSize
-                                                     + MAXLINELEN + 100));
-
-        hostInfoReply->hostMatrix = (struct shortHInfo *) malloc(shISize + matSize);
-        if (hostInfoReply->hostMatrix == NULL) {
+    dims.indices = hostInfoReply->nIndex;
+    dims.resources = hostInfoReply->shortLsInfo->nRes;
+    /* The legacy server can send padding beyond the resource-name bitmap. */
+    dims.bitmapWords = GET_INTNUM(dims.resources) + GET_INTNUM(dims.indices);
+    rows = hostInfoReply->nHost;
+    if (!xdr_budget_take(&rowBudget, dims.indices, sizeof(float)) ||
+        !xdr_budget_take(&rowBudget, dims.bitmapWords, sizeof(int)) ||
+        !xdr_has_elements(xdrs, rows, 48 + 4 * (size_t)dims.indices) ||
+        !xdr_budget_take(&budget, rows, sizeof(struct shortHInfo) + windowBytes +
+                         (XDR_QUERY_MEMORY_LIMIT - rowBudget))) {
+        if (xdrs->x_op == XDR_DECODE)
             freeLegacyHostInfoReplySlab(&memp, hostInfoReply, hdr);
-            return (FALSE);
-        }
+        return FALSE;
+    }
 
-        memp =  hostInfoReply->hostMatrix;
-        currp = (char*) memp + shISize;
-        for (i=0; i < hostInfoReply->nHost; i++) {
-            hostInfoReply->hostMatrix[i].busyThreshold =(float *) currp;
-            currp += vecSize;
-            hostInfoReply->hostMatrix[i].resBitMaps =(int *) currp;
-            currp += resSize;
-            hostInfoReply->hostMatrix[i].windows = (char*) currp;
-            currp += MAXLINELEN;
+    if (xdrs->x_op == XDR_DECODE) {
+        char *cursor;
+
+        FREEUP(memp);
+        hostInfoReply->hostMatrix = NULL;
+        if (rows) {
+            memp = calloc(1, XDR_QUERY_MEMORY_LIMIT - budget);
+            if (!memp) {
+                freeLegacyHostInfoReplySlab(&memp, hostInfoReply, hdr);
+                return FALSE;
+            }
+            hostInfoReply->hostMatrix = memp;
+            cursor = (char *)(memp + rows);
+            vectorBytes = (size_t)dims.indices * sizeof(float);
+            bitmapBytes = dims.bitmapWords * sizeof(int);
+            for (i = 0; i < hostInfoReply->nHost; i++) {
+                memp[i].busyThreshold = (float *)cursor;
+                cursor += vectorBytes;
+                memp[i].resBitMaps = (int *)cursor;
+                cursor += bitmapBytes;
+                memp[i].windows = cursor;
+                cursor += windowBytes;
+            }
         }
     }
     for (i=0; i<hostInfoReply->nHost;i++)  {
         status = xdr_arrayElement(xdrs,
                                   (char *)&hostInfoReply->hostMatrix[i],
-                                  hdr, xdr_shortHInfo, (char *)&hostInfoReply->nIndex);
+                                  hdr, xdr_shortHInfo, (char *)&dims);
         if (!status) {
             if (xdrs->x_op == XDR_DECODE)
                 freeLegacyHostInfoReplySlab(&memp, hostInfoReply, hdr);
@@ -374,7 +397,15 @@ xdr_hostInfoReply(XDR *xdrs, struct hostInfoReply *hostInfoReply,
     }
 
     for (i=0; i<hostInfoReply->nHost;i++)  {
-        if (!xdr_int(xdrs, &(hostInfoReply->hostMatrix[i].maxMem))) {
+        struct shortHInfo *row = &hostInfoReply->hostMatrix[i];
+
+        if (xdrs->x_op == XDR_DECODE) {
+            if (row->hTypeIndx >= hostInfoReply->shortLsInfo->nTypes)
+                row->hTypeIndx = MAXTYPES;
+            if (row->hModelIndx >= hostInfoReply->shortLsInfo->nModels)
+                row->hModelIndx = MAXMODELS;
+        }
+        if (!xdr_int(xdrs, &row->maxMem)) {
             if (xdrs->x_op == XDR_DECODE)
                 freeLegacyHostInfoReplySlab(&memp, hostInfoReply, hdr);
             return (FALSE);
@@ -385,17 +416,17 @@ xdr_hostInfoReply(XDR *xdrs, struct hostInfoReply *hostInfoReply,
 
 }
 
-bool_t
+static bool_t
 xdr_shortHInfo(XDR *xdrs, struct shortHInfo *shortHInfo, struct LSFHeader *hdr,
-               char *nIndex)
+               char *dimensions)
 {
-    char window[MAXLINELEN];
+    char window[MAXLINELEN + 1];
     char *sp;
     char *sp1 = window;
     u_short tIndx, mIndx, mem, cpus;
     unsigned  int  a, b;
     int i;
-    int *nIndicies = (int *)nIndex;
+    const struct legacyHostDimensions *dims = (void *)dimensions;
 
     sp = shortHInfo->hostName;
     if (xdrs->x_op == XDR_DECODE) {
@@ -432,7 +463,7 @@ xdr_shortHInfo(XDR *xdrs, struct shortHInfo *shortHInfo, struct LSFHeader *hdr,
                       shortHInfo->hostName, tIndx, mIndx);
     }
 
-    if (!xdr_string(xdrs, &sp, MAXHOSTNAMELEN) ||
+    if (!xdr_string(xdrs, &sp, MAXHOSTNAMELEN - 1) ||
         !xdr_u_int(xdrs, &a) ||
         !xdr_u_int(xdrs, &b) ||
         !xdr_int(xdrs, &shortHInfo->resClass))
@@ -466,7 +497,7 @@ xdr_shortHInfo(XDR *xdrs, struct shortHInfo *shortHInfo, struct LSFHeader *hdr,
         shortHInfo->maxCpus     = (int) (b >> 16);
     }
 
-    for(i=0; i < *nIndicies; i++)
+    for(i=0; i < dims->indices; i++)
         if (!xdr_float(xdrs, &shortHInfo->busyThreshold[i]))
             return FALSE;
 
@@ -476,7 +507,13 @@ xdr_shortHInfo(XDR *xdrs, struct shortHInfo *shortHInfo, struct LSFHeader *hdr,
          !xdr_int(xdrs, &shortHInfo->maxSwap) ||
          !xdr_int(xdrs, &shortHInfo->maxTmp) )
         return FALSE;
-    if (!xdr_int(xdrs, &shortHInfo->nRInt))
+    if (!xdr_int(xdrs, &shortHInfo->nRInt) || shortHInfo->nRInt < 0 ||
+        (size_t)shortHInfo->nRInt > dims->bitmapWords ||
+        !xdr_has_elements(xdrs, shortHInfo->nRInt, 4))
+        return FALSE;
+    if (xdrs->x_op == XDR_DECODE && !shortHInfo->nRInt &&
+        dims->resources < INTEGER_BITS &&
+        ((unsigned int)shortHInfo->resClass >> dims->resources))
         return FALSE;
     for (i = 0; i < shortHInfo->nRInt; i++) {
         if (!xdr_int(xdrs, &shortHInfo->resBitMaps[i]))
@@ -512,6 +549,7 @@ static bool_t
 xdr_shortLsInfo( XDR *xdrs, struct shortLsInfo *shortLInfo, struct LSFHeader *hdr)
 {
     int i;
+    const size_t nameSize = MAXLSFNAMELEN + 1;
     static char *memp = NULL, *currp = NULL;
     char *sp;
 
@@ -525,41 +563,44 @@ xdr_shortLsInfo( XDR *xdrs, struct shortLsInfo *shortLInfo, struct LSFHeader *hd
         !xdr_int(xdrs, &shortLInfo->nModels))
         return (FALSE);
 
-    if (xdrs->x_op == XDR_DECODE) {
-        if (memp) {
-            free(memp);
-            memp = NULL;
-        }
-        currp = NULL;
+    {
+        size_t budget = XDR_QUERY_MEMORY_LIMIT, nRes, nameCount, tableSize;
+
+        if (shortLInfo->nRes < 0 ||
+            shortLInfo->nTypes < 0 || shortLInfo->nTypes > MAXTYPES ||
+            shortLInfo->nModels < 0 || shortLInfo->nModels > MAXMODELS)
+            goto badCounts;
+        nRes = shortLInfo->nRes;
+        nameCount = nRes + shortLInfo->nTypes + shortLInfo->nModels;
+        if (!xdr_has_elements(xdrs, nameCount + shortLInfo->nModels, 4) ||
+            !xdr_budget_take(&budget, nRes, sizeof(char *)) ||
+            !xdr_budget_take(&budget, nameCount, nameSize))
+            goto badCounts;
+        if (xdrs->x_op != XDR_DECODE)
+            goto names;
+
+        freeLegacyShortLsInfoSlab(&memp, &currp, NULL);
         memset(shortLInfo->hostTypes, 0, sizeof(shortLInfo->hostTypes));
         memset(shortLInfo->hostModels, 0, sizeof(shortLInfo->hostModels));
         shortLInfo->resName = NULL;
 
-        if (shortLInfo->nRes < 0 ||
-            shortLInfo->nTypes < 0 || shortLInfo->nTypes > MAXTYPES ||
-            shortLInfo->nModels < 0 || shortLInfo->nModels > MAXMODELS) {
-            freeLegacyShortLsInfoSlab(&memp, &currp, shortLInfo);
-            return FALSE;
-        }
-
-        memp = malloc((shortLInfo->nRes + shortLInfo->nTypes +
-                       shortLInfo->nModels) * MAXLSFNAMELEN +
-                      shortLInfo->nRes *sizeof (char *));
-        if (!memp) {
-            freeLegacyShortLsInfoSlab(&memp, &currp, shortLInfo);
-            return FALSE;
-        }
+        tableSize = nRes * sizeof(char *);
+        memp = malloc(XDR_QUERY_MEMORY_LIMIT - budget);
+        if (!memp && budget != XDR_QUERY_MEMORY_LIMIT)
+            goto badCounts;
         currp = memp;
         shortLInfo->resName = (char **)currp;
-        currp += shortLInfo->nRes *sizeof (char *);
-        for (i=0; i < shortLInfo->nRes; i++, currp += MAXLSFNAMELEN)
+        if (tableSize)
+            currp += tableSize;
+        for (i=0; i < shortLInfo->nRes; i++, currp += nameSize)
             shortLInfo->resName[i] = currp;
-        for (i=0; i < shortLInfo->nTypes; i++, currp += MAXLSFNAMELEN)
+        for (i=0; i < shortLInfo->nTypes; i++, currp += nameSize)
             shortLInfo->hostTypes[i] = currp;
         for (i=0; i < shortLInfo->nModels; i++, currp += MAXLSFNAMELEN)
             shortLInfo->hostModels[i] = currp;
     }
 
+names:
     for(i=0; i < shortLInfo->nRes; i++) {
         sp = shortLInfo->resName[i];
         if (xdrs->x_op == XDR_DECODE)
@@ -599,6 +640,11 @@ xdr_shortLsInfo( XDR *xdrs, struct shortLsInfo *shortLInfo, struct LSFHeader *hd
             return FALSE;
         }
     return TRUE;
+
+badCounts:
+    if (xdrs->x_op == XDR_DECODE)
+        freeLegacyShortLsInfoSlab(&memp, &currp, shortLInfo);
+    return FALSE;
 }
 
 bool_t
@@ -1360,17 +1406,27 @@ xdr_o_limHostName(XDR *xdrs, void *value)
 }
 
 static bool_t
-xdr_o_limResources(XDR *xdrs, struct shortHInfo *row, int nRes)
+xdr_o_limResources(XDR *xdrs, struct shortHInfo *row, int nRes, size_t *budget)
 {
     int j;
-    if (!xdr_int(xdrs, &row->resClass) || !xdr_int(xdrs, &row->nRInt) ||
-        row->nRInt < 0 || row->nRInt > GET_INTNUM(nRes)) return FALSE;
-    /* The legacy scalar bitmap indexes the resource-name table. */
-    if (!row->nRInt && nRes < 32 &&
-        ((unsigned int)row->resClass >> nRes)) return FALSE;
-    if (xdrs->x_op == XDR_DECODE && row->nRInt) {
-        row->resBitMaps = calloc(GET_INTNUM(nRes), sizeof(int));
-        if (!row->resBitMaps) return FALSE;
+    if (!xdr_int(xdrs, &row->resClass) || !xdr_int(xdrs, &row->nRInt))
+        return FALSE;
+    {
+        int words = nRes ? GET_INTNUM(nRes) : 0;
+
+        if (row->nRInt < 0 || row->nRInt > words ||
+            !xdr_has_elements(xdrs, row->nRInt, 4) ||
+            (row->nRInt && !xdr_budget_take(budget, words, sizeof(int))))
+            return FALSE;
+        /* The scalar bitmap indexes the resource-name table directly. */
+        if (xdrs->x_op == XDR_DECODE && !row->nRInt && nRes < INTEGER_BITS &&
+            ((unsigned int)row->resClass >> nRes))
+            return FALSE;
+        if (xdrs->x_op == XDR_DECODE && row->nRInt) {
+            row->resBitMaps = calloc(words, sizeof(int));
+            if (!row->resBitMaps)
+                return FALSE;
+        }
     }
     for (j = 0; j < row->nRInt; j++)
         if (!xdr_int(xdrs, &row->resBitMaps[j])) return FALSE;
@@ -1396,6 +1452,7 @@ xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
 {
     struct shortLsInfo *info = reply->shortLsInfo;
     int i, j;
+    size_t budget = XDR_QUERY_MEMORY_LIMIT, rowWidth;
     (void)hdr;
     if (xdrs->x_op == XDR_FREE) {
         if (reply->hostMatrix) for (i = 0; i < reply->nHost; i++) {
@@ -1415,13 +1472,19 @@ xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
         return FALSE;
 
     if (!xdr_int(xdrs, &reply->nHost)
-        || reply->nHost < 0 || reply->nHost > 1000000
+        || reply->nHost < 0
         || !xdr_int(xdrs, &info->nTypes)
         || info->nTypes < 0 || info->nTypes > MAXTYPES
         || !xdr_int(xdrs, &info->nModels)
         || info->nModels < 0 || info->nModels > MAXMODELS
         || !xdr_int(xdrs, &info->nRes)
-        || info->nRes < 0 || info->nRes > 65536)
+        || info->nRes < 0)
+        return FALSE;
+    rowWidth = 4 * ((size_t)reply->schema.count +
+                    output_has(&reply->schema, LIM_OUTPUT_RESOURCES));
+    if (!xdr_has_elements(xdrs, (size_t)info->nRes + info->nTypes + 2 * info->nModels, 4) ||
+        !xdr_budget_take(&budget, info->nRes, sizeof(char *)) ||
+        !xdr_budget_take(&budget, reply->nHost, sizeof(struct shortHInfo)))
         return FALSE;
     if (xdrs->x_op == XDR_DECODE && info->nRes) {
         info->resName = calloc(info->nRes, sizeof(char *));
@@ -1434,6 +1497,8 @@ xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
             !xdr_float(xdrs, &info->cpuFactors[i])) return FALSE;
     for (i = 0; i < info->nRes; i++)
         if (!xdr_var_string(xdrs, &info->resName[i])) return FALSE;
+    if (!xdr_has_elements(xdrs, reply->nHost, rowWidth))
+        return FALSE;
     if (xdrs->x_op == XDR_DECODE && reply->nHost) {
         reply->hostMatrix = calloc(reply->nHost, sizeof(struct shortHInfo));
         if (!reply->hostMatrix) return FALSE;
@@ -1448,7 +1513,7 @@ xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
             int index = reply->schema.index[j];
 
             if (index == LIM_OUTPUT_RESOURCES) {
-                if (!xdr_o_limResources(xdrs, row, info->nRes))
+                if (!xdr_o_limResources(xdrs, row, info->nRes, &budget))
                     return FALSE;
             } else if (!xdr_o_field(xdrs, row, &xdr_o_limFields[index])) {
                 return FALSE;

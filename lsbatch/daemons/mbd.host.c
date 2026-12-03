@@ -19,6 +19,7 @@
  */
 
 #include "mbd.h"
+#include "../../lsf/lib/lib.xdr.h"
 
 #include "../../lsf/lib/lsi18n.h"
 #define NL_SETN         10
@@ -154,8 +155,14 @@ checkHosts(struct infoReq *hostsReqPtr, struct hostDataReply *hostsReplyPtr,
         capacity += hostsReqPtr->numNames;
     hostsReplyPtr->numHosts = 0;
     hostsReplyPtr->nIdx = allLsInfo->numIndx;
-    hostsReplyPtr->hosts = my_calloc(capacity, sizeof(struct hostInfoEnt), __func__);
-    hDList = my_calloc(capacity, sizeof(*hDList), __func__);
+    if (capacity > XDR_QUERY_MEMORY_LIMIT / (sizeof(struct hostInfoEnt) + sizeof(*hDList)))
+        return LSBE_REPLY_TOO_LARGE;
+    hostsReplyPtr->hosts = calloc(capacity, sizeof(struct hostInfoEnt));
+    hDList = calloc(capacity, sizeof(*hDList));
+    if (capacity && (!hostsReplyPtr->hosts || !hDList)) {
+        free(hDList);
+        return LSBE_NO_MEM;
+    }
 
     for (i = 0; i < allLsInfo->nRes; i++) {
         if (allLsInfo->resTable[i].flags & RESF_SHARED

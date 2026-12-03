@@ -620,6 +620,9 @@ err_return_(enum limReplyCode limReplyCode)
         case LIME_BAD_FILTER:
             lserrno = LSE_BAD_NAMELIST;
             return;
+        case LIME_REPLY_TOO_LARGE:
+            lserrno = LSE_REPLY_TOO_LARGE;
+            return;
         case LIME_NO_MEM:
             lserrno = LSE_LIM_NOMEM;
             return;

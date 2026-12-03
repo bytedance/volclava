@@ -347,8 +347,9 @@ lsb_readjobinfo(int *more)
     TIMEIT(0, (num = readNextPacket(&buffer, _lsb_recvtimeout, &hdr,
 				    mbdSock)), "readNextPacket");
     if (num < 0) {
+        int error = lsberrno;
         lsb_closejobinfo();
-        lsberrno = LSBE_EOF;
+        lsberrno = error;
 	return NULL;
     }
 
