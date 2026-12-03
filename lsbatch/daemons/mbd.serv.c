@@ -19,8 +19,8 @@
  *
  */
 
-#include <stdarg.h>
 #include "mbd.h"
+#include "../../lsf/lib/lib.xdr.h"
 #include "mbd.query.h"
 #include "mbd.rsrclimit.h"
 
@@ -382,6 +382,56 @@ sendback:
 }
 
 
+static int
+queryEncodeError(int error)
+{
+    if (error == XDR_REPLY_TOO_LARGE)
+        return LSBE_REPLY_TOO_LARGE;
+    if (error == XDR_REPLY_NO_MEMORY)
+        return LSBE_NO_MEM;
+    return LSBE_XDR;
+}
+
+static int
+sendQueryError(int chfd, int error)
+{
+    struct LSFHeader hdr;
+    char buf[LSF_HEADER_LEN];
+
+    initLSFHeader_(&hdr);
+    hdr.opCode = error;
+    if (!xdr_packLSFHeader(buf, &hdr) ||
+        chanWriteNonBlock_(chfd, buf, sizeof(buf), DEF_WRITE_TIMEOUT) != sizeof(buf))
+        return -1;
+    return 0;
+}
+
+static int
+sendQueryReply(int chfd, int reply, char *data, bool_t (*codec)())
+{
+    struct LSFHeader hdr;
+    char *buf;
+    int length, result;
+
+    if (!data)
+        return sendQueryError(chfd, reply);
+    initLSFHeader_(&hdr);
+    hdr.opCode = reply;
+    length = xdr_encodeReply(&buf, data, &hdr, codec, LSF_MAX_FRAME_BODY);
+    if (length < 0)
+        return sendQueryError(chfd, queryEncodeError(length));
+    result = chanWriteNonBlock_(chfd, buf, length, DEF_WRITE_TIMEOUT);
+    free(buf);
+    return result == length ? 0 : -1;
+}
+
+int
+sendJobOutputError(int chfd, int error)
+{
+    sendQueryError(chfd, queryEncodeError(error));
+    return -1;
+}
+
 int
 do_jobInfoReq(XDR *xdrs,
               int chfd,
@@ -392,16 +442,16 @@ do_jobInfoReq(XDR *xdrs,
     static char             fname[] = "do_jobInfoReq";
     char                    *reply_buf = NULL;
     char                   *buf = NULL;
-    XDR                     xdrs2;
     struct jobInfoReq       jobInfoReq;
     struct jobInfoReq       syncJobInfoReq;
-    struct jobInfoHead      jobInfoHead;
+    struct jobInfoHead      jobInfoHead = {0};
     int                     reply = 0;
     int                     i, len, result = -1;
     int                     baseListSize = 0;
     int                     syncListSize = 0;
     int                     syncReply = LSBE_NO_JOB;
     struct LSFHeader        replyHdr;
+    size_t                  budget = XDR_QUERY_MEMORY_LIMIT;
     struct jData          **joblist = NULL;
     struct jData          **syncJobList = NULL;
     struct jobMetaData    **syncJobMetaList = NULL;
@@ -416,8 +466,6 @@ do_jobInfoReq(XDR *xdrs,
         ls_syslog(LOG_DEBUG, "%s: Entering this routine...; channel=%d", fname,chfd);
 
     memset(&jobInfoReq, 0, sizeof(struct jobInfoReq));
-    jobInfoHead.hostNames = NULL;
-    jobInfoHead.jobIds  = NULL;
 
     if (!xdr_jobInfoReq(xdrs, &jobInfoReq, reqHdr)) {
         reply = LSBE_XDR;
@@ -438,8 +486,13 @@ do_jobInfoReq(XDR *xdrs,
         syncJobInfoReq = jobInfoReq;
         if (isQmbd)
             syncMode = qmbdJobSyncMode;
-        if (jobInfoReq.jobName != NULL)
-            syncJobInfoReq.jobName = syncJobName = safeSave(jobInfoReq.jobName);
+        if (jobInfoReq.jobName != NULL) {
+            syncJobInfoReq.jobName = syncJobName = strdup(jobInfoReq.jobName);
+            if (!syncJobName) {
+                reply = LSBE_NO_MEM;
+                goto freeRequest;
+            }
+        }
         groups = (requestOptions & JGRP_ARRAY_INFO) ||
                  (!jobInfoReq.jobId && jobInfoReq.jobName[0]);
         reply = groups ? selectJgrps(&jobInfoReq, &joblist, &baseListSize)
@@ -458,60 +511,70 @@ do_jobInfoReq(XDR *xdrs,
             baseListSize = syncListSize = 0;
         FREEUP(syncJobName);
     }
+freeRequest:
     xdr_lsffree(xdr_jobInfoReq, (char *) &jobInfoReq, reqHdr);
 
+    if (reply != LSBE_NO_ERROR)
+        goto endHeader;
+    if (baseListSize > INT_MAX - syncListSize ||
+        !xdr_budget_take(&budget, (size_t)baseListSize + syncListSize,
+                         sizeof(*jobInfoHead.jobIds))) {
+        reply = LSBE_REPLY_TOO_LARGE;
+        goto endHeader;
+    }
     jobInfoHead.numJobs = baseListSize + syncListSize;
-    if (jobInfoHead.numJobs > 0)
-        jobInfoHead.jobIds = my_calloc(jobInfoHead.numJobs, sizeof(*jobInfoHead.jobIds), fname);
+    if (jobInfoHead.numJobs > 0) {
+        jobInfoHead.jobIds = calloc(jobInfoHead.numJobs, sizeof(*jobInfoHead.jobIds));
+        if (!jobInfoHead.jobIds) {
+            reply = LSBE_NO_MEM;
+            goto endHeader;
+        }
+    }
     for (i = 0; i < baseListSize; i++)
         jobInfoHead.jobIds[i] = joblist[i]->jobId;
     for (i = 0; i < syncListSize; i++)
         jobInfoHead.jobIds[baseListSize + i] = syncMode == QMBD_JOB_SYNC_SHM
             ? syncJobMetaList[i]->jobId : syncJobList[i]->jobId;
 
-    i = jobInfoHead.numHosts = 0;
     if (requestOptions & HOST_NAME) {
-        /* index 0 is the aggregate entry from the upstream resource API. */
-        jobInfoHead.hostNames = my_calloc(numofhosts() + 1,
-                                          sizeof(char *), fname);
+        size_t count = (size_t)numofhosts() + 1;
+
+        if (!xdr_budget_take(&budget, count, sizeof(*jobInfoHead.hostNames))) {
+            reply = LSBE_REPLY_TOO_LARGE;
+            goto endHeader;
+        }
+        jobInfoHead.hostNames = calloc(count, sizeof(*jobInfoHead.hostNames));
+        if (!jobInfoHead.hostNames) {
+            reply = LSBE_NO_MEM;
+            goto endHeader;
+        }
         jobInfoHead.hostNames[0] = "all hosts";
         i = 1;
         for (hPtr = (struct hData *)hostList->forw;
              hPtr != (void *)hostList;
              hPtr = (struct hData *)hPtr->forw) {
-            jobInfoHead.hostNames[i] = hPtr->host;
-            ++i;
+            if ((size_t)i >= count) {
+                reply = LSBE_XDR;
+                goto endHeader;
+            }
+            jobInfoHead.hostNames[i++] = hPtr->host;
         }
-
-        jobInfoHead.numHosts = numofhosts() + 1;
+        jobInfoHead.numHosts = i;
     }
 
-    len = sizeof(struct jobInfoHead)
-        + jobInfoHead.numJobs * sizeof(LS_LONG_INT)
-        + jobInfoHead.numHosts * (sizeof(char *) + MAXHOSTNAMELEN)
-        + sizeof(outputHead.schema) + 100;
-
-    reply_buf = (char *) my_malloc(len, fname);
-    xdrmem_create(&xdrs2, reply_buf, len, XDR_ENCODE);
     initLSFHeader_(&replyHdr);
-    replyHdr.opCode = reply;
-
-    if (!xdr_encodeMsg(&xdrs2, schema ? (char *)&outputHead : (char *)&jobInfoHead,
-                       &replyHdr, schema ? (bool_t (*)())xdr_o_jobOutputHead :
-                       (bool_t (*)())xdr_jobInfoHead, 0, NULL)) {
-        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL, fname, "xdr_encodeMsg", "jobInfoHead");
-        goto endHeader;
-    }
-    len = XDR_GETPOS(&xdrs2);
-    if (chanWriteNonBlock_(chfd, reply_buf, len, DEF_WRITE_TIMEOUT) != len) {
-        ls_syslog(LOG_ERR, I18N_FUNC_FAIL_M, fname, "chanWriteNonBlock_");
-        goto endHeader;
-    }
-    result = 0;
+    len = xdr_encodeReply(&reply_buf, schema ? (char *)&outputHead : (char *)&jobInfoHead,
+                          &replyHdr, schema ? (bool_t (*)())xdr_o_jobOutputHead :
+                          (bool_t (*)())xdr_jobInfoHead, LSF_MAX_FRAME_BODY);
+    if (len < 0)
+        reply = queryEncodeError(len);
+    else if (chanWriteNonBlock_(chfd, reply_buf, len, DEF_WRITE_TIMEOUT) == len)
+        result = 0;
+    free(reply_buf);
 
 endHeader:
-    xdr_destroy(&xdrs2);
-    FREEUP(reply_buf);
+    if (reply != LSBE_NO_ERROR)
+        result = sendQueryError(chfd, reply);
     freeJobHead(&jobInfoHead);
     if (result < 0 || reply != LSBE_NO_ERROR ||
         (requestOptions & (JOBID_ONLY | JOBID_ONLY_ALL)))
@@ -528,7 +591,9 @@ endHeader:
             struct jData *job = syncIndex < 0 ? joblist[i] : syncJobList[syncIndex];
             len = schema ? packJobOutput(job, remain, &buf, schema)
                          : packJobInfo(job, remain, &buf, schedule, requestOptions, reqHdr->version);
-            if (len < 0 || chanWriteNonBlock_(chfd, buf, len, DEF_WRITE_TIMEOUT) != len)
+            if (len < 0)
+                result = schema ? sendJobOutputError(chfd, len) : -1;
+            else if (chanWriteNonBlock_(chfd, buf, len, DEF_WRITE_TIMEOUT) != len)
                 result = -1;
             FREEUP(buf);
         }
@@ -1072,7 +1137,9 @@ static bool_t
 xdr_o_encode_exec_host(XDR *xdrs, struct job_output_source *src)
 {
     int i, count = src->live ? src->live->numHostPtr : src->cached->numToHosts;
-    if (count < 0 || count > 1000000 || !xdr_int(xdrs, &count))
+    size_t budget = XDR_QUERY_MEMORY_LIMIT;
+    if (count < 0 || !xdr_budget_take(&budget, count, sizeof(char *)) ||
+        !xdr_int(xdrs, &count))
         return FALSE;
     for (i = 0; i < count; i++) {
         char *name = NULL;
@@ -1244,55 +1311,30 @@ xdr_o_encodeJobRow(XDR *xdrs, char *data, struct LSFHeader *hdr)
     return TRUE;
 }
 
-/* libtirpc xdr_sizeof uses a variadic xdrproc_t. */
-static bool_t
-xdr_o_sizeJobRow(XDR *xdrs, ...)
-{
-    va_list args;
-    void *data;
-
-    va_start(args, xdrs);
-    data = va_arg(args, void *);
-    va_end(args);
-    return xdr_o_encodeJobRow(xdrs, data, NULL);
-}
-
-static int
-encodeJobPacket(struct job_output_source *src, int remain, char **replyBuf,
-                int capacity)
-{
-    struct LSFHeader hdr;
-    XDR xdrs;
-    char *buffer;
-    int len;
-    buffer = my_malloc(capacity, "encodeJobOutput");
-    xdrmem_create(&xdrs, buffer, capacity, XDR_ENCODE);
-    initLSFHeader_(&hdr);
-    hdr.reserved = MIN(remain, USHRT_MAX);
-    if (!xdr_encodeMsg(&xdrs, (char *)src, &hdr, xdr_o_encodeJobRow, 0, NULL)) {
-        xdr_destroy(&xdrs);
-        free(buffer);
-        return -1;
-    }
-    len = XDR_GETPOS(&xdrs);
-    xdr_destroy(&xdrs);
-    *replyBuf = buffer;
-    return len;
-}
-
 static int
 encodeJobOutput(struct job_output_source *src, int remain, char **replyBuf)
 {
-    unsigned long size;
-    int len = encodeJobPacket(src, remain, replyBuf, MSGSIZE);
-    if (len >= 0)
-        return len;
+    struct LSFHeader hdr;
+    char *buffer = malloc(MSGSIZE);
+    XDR xdrs;
+    int len;
 
-    /* Measure only after the normal buffer fails. An invalid row has size zero. */
-    size = xdr_sizeof(xdr_o_sizeJobRow, src);
-    if (size <= MSGSIZE - LSF_HEADER_LEN || size > INT_MAX - LSF_HEADER_LEN)
-        return -1;
-    return encodeJobPacket(src, remain, replyBuf, size + LSF_HEADER_LEN);
+    if (!buffer)
+        return XDR_REPLY_NO_MEMORY;
+    initLSFHeader_(&hdr);
+    hdr.reserved = MIN(remain, USHRT_MAX);
+    xdrmem_create(&xdrs, buffer, MSGSIZE, XDR_ENCODE);
+    if (xdr_encodeMsg(&xdrs, (char *)src, &hdr, xdr_o_encodeJobRow, 0, NULL)) {
+        len = XDR_GETPOS(&xdrs);
+        xdr_destroy(&xdrs);
+        *replyBuf = buffer;
+        return len;
+    }
+    xdr_destroy(&xdrs);
+    free(buffer);
+
+    return xdr_encodeReply(replyBuf, (char *)src, &hdr, xdr_o_encodeJobRow,
+                           LSF_MAX_FRAME_BODY);
 }
 
 static int
@@ -1904,27 +1946,19 @@ do_hostInfoReq(XDR *xdrs,
                struct sockaddr_in *from,
                struct LSFHeader *reqHdr)
 {
-    char *reply_buf;
-    XDR xdrs2;
-    struct LSFHeader replyHdr;
-    char *replyStruct;
-    int count;
-    int reply;
-    struct infoReq hostsReq;
-    struct hostDataReply hostsReply;
-
-    replyStruct = NULL;
-    memset(&hostsReply, 0, sizeof(struct hostDataReply));
-    memset(&hostsReq, 0, sizeof(struct infoReq));
+    char *replyStruct = NULL;
+    int reply, result;
+    struct infoReq hostsReq = {0};
+    struct hostDataReply hostsReply = {0};
+    int compact = reqHdr->opCode == BATCH_OUTPUT;
 
     if (!xdr_infoReq(xdrs, &hostsReq, reqHdr)) {
         reply = LSBE_XDR;
-        ls_syslog(LOG_ERR, "\
-	%s: failed decode request from %s", __func__, sockAdd2Str_(from));
-        count = 100;
+        ls_syslog(LOG_ERR, "%s: failed decoding request from %s",
+                  __func__, sockAdd2Str_(from));
     } else {
-        reply = checkHosts(&hostsReq, &hostsReply, reqHdr->opCode == BATCH_OUTPUT);
-        if (reqHdr->opCode == BATCH_OUTPUT) {
+        reply = checkHosts(&hostsReq, &hostsReply, compact);
+        if (compact) {
             hostsReply.schema = hostsReq.schema;
             if (hostsReply.numHosts > 1 && !(hostsReq.options & SORT_HOST))
                 qsort(hostsReply.hosts, hostsReply.numHosts,
@@ -1932,53 +1966,14 @@ do_hostInfoReq(XDR *xdrs,
             if (!output_has(&hostsReply.schema, HOST_OUTPUT_LOAD))
                 hostsReply.nIdx = 0;
         }
-
-        count = hostsReply.numHosts * (sizeof(struct hostInfoEnt)
-                                       + MAXLINELEN*2 + MAXHOSTNAMELEN
-                                       + hostsReply.nIdx * 4 * sizeof(float)) + sizeof(hostsReply.schema) + 100;
     }
-
-    reply_buf = my_calloc(count, sizeof(char), __func__);
-    xdrmem_create(&xdrs2, reply_buf, count, XDR_ENCODE);
-
     xdr_lsffree(xdr_infoReq, (char *)&hostsReq, reqHdr);
-    initLSFHeader_(&replyHdr);
-    replyHdr.opCode = reply;
     if (reply == LSBE_NO_ERROR || reply == LSBE_BAD_HOST)
-        replyStruct = (char *) &hostsReply;
-
-    if (!xdr_encodeMsg(&xdrs2,
-                       replyStruct,
-                       &replyHdr,
-                       reqHdr->opCode == BATCH_OUTPUT
-                       ? xdr_o_hostOutputReply : xdr_hostDataReply,
-                       0,
-                       NULL)) {
-        ls_syslog(LOG_ERR, "\
-%s: failed encode %dbytes reply to %s", __func__,
-                  XDR_GETPOS(&xdrs2), sockAdd2Str_(from));
-        FREEUP(hostsReply.hosts);
-        FREEUP(reply_buf);
-        xdr_destroy(&xdrs2);
-        return -1;
-    }
-
-    if (chanWrite_(chfd, reply_buf, XDR_GETPOS(&xdrs2)) <= 0) {
-        ls_syslog(LOG_ERR, "\
-%s: failed encode %dbytes reply to %s", __func__,
-                  XDR_GETPOS(&xdrs2), sockAdd2Str_(from));
-
-        xdr_destroy(&xdrs2);
-        FREEUP(hostsReply.hosts);
-        FREEUP(reply_buf);
-        return -1;
-    }
-
-    FREEUP(hostsReply.hosts);
-    xdr_destroy(&xdrs2);
-    FREEUP(reply_buf);
-
-    return 0;
+        replyStruct = (char *)&hostsReply;
+    result = sendQueryReply(chfd, reply, replyStruct,
+                            compact ? xdr_o_hostOutputReply : xdr_hostDataReply);
+    free(hostsReply.hosts);
+    return result;
 }
 
 int
@@ -2069,89 +2064,36 @@ do_queueInfoReq(XDR *xdrs,
                 struct sockaddr_in *from,
                 struct LSFHeader *reqHdr)
 {
-    XDR xdrs2;
-    struct infoReq qInfoReq;
-    struct queueInfoReply qInfoReply;
-    int reply;
-    char *reply_buf;
-    int len;
-    struct LSFHeader hdr;
-    char *replyStruct;
+    struct infoReq qInfoReq = {0};
+    struct queueInfoReply qInfoReply = {0};
+    int reply, result;
+    char *replyStruct = NULL;
+    int compact = reqHdr->opCode == BATCH_OUTPUT;
 
-    /* initialize so valgrind won't complain, this is
-     * not strictly necessary but we like clean
-     * valgrind output.
-     */
-    memset(&qInfoReply, 0, sizeof(struct queueInfoReply));
-    memset(&qInfoReq, 0, sizeof(struct infoReq));
-
-    qInfoReply.numQueues = 0;
-    qInfoReply.queues = my_calloc(numofqueues,
-                                  sizeof(struct queueInfoEnt),
-                                  __func__);
-
-    if (! xdr_infoReq (xdrs, &qInfoReq, reqHdr)) {
-        ls_syslog(LOG_ERR, "\
-%s: failed decode data from %s", __func__, sockAdd2Str_(from));
+    if (!xdr_infoReq(xdrs, &qInfoReq, reqHdr)) {
+        ls_syslog(LOG_ERR, "%s: failed decoding request from %s",
+                  __func__, sockAdd2Str_(from));
         reply = LSBE_XDR;
-        len =  100; /* ? */
+    } else if (numofqueues < 0 ||
+               (size_t)numofqueues > XDR_QUERY_MEMORY_LIMIT / sizeof(*qInfoReply.queues)) {
+        reply = LSBE_REPLY_TOO_LARGE;
     } else {
-        reply = checkQueues(&qInfoReq, &qInfoReply);
-        if (reqHdr->opCode == BATCH_OUTPUT)
+        qInfoReply.queues = calloc(numofqueues, sizeof(*qInfoReply.queues));
+        if (numofqueues && !qInfoReply.queues)
+            reply = LSBE_NO_MEM;
+        else
+            reply = checkQueues(&qInfoReq, &qInfoReply);
+        if (compact)
             qInfoReply.schema = qInfoReq.schema;
-        len = sizeof(struct LSFHeader);
-        len += xdrsize_QueueInfoReply(&qInfoReply);
-        if (reqHdr->opCode == BATCH_OUTPUT) len += sizeof(qInfoReply.schema);
     }
-
-    /* allocate memory for encoding the message
-     */
-    reply_buf = my_calloc(len, sizeof(char), __func__);
-    xdrmem_create(&xdrs2, reply_buf, len, XDR_ENCODE);
 
     xdr_lsffree(xdr_infoReq, (char *)&qInfoReq, reqHdr);
-    /* always init the header
-     * valgrind will complain about
-     * Syscall param write(buf) points to uninitialised byte(s)
-     * if you don't
-     */
-    initLSFHeader_(&hdr);
-    hdr.opCode = reply;
-    if (reply == LSBE_NO_ERROR
-        || reply == LSBE_BAD_QUEUE)
+    if (reply == LSBE_NO_ERROR || reply == LSBE_BAD_QUEUE)
         replyStruct = (char *)&qInfoReply;
-    else
-        replyStruct = NULL;
-
-    if (! xdr_encodeMsg(&xdrs2,
-                        replyStruct,
-                        &hdr,
-                        reqHdr->opCode == BATCH_OUTPUT
-                        ? xdr_o_queueOutputReply : xdr_queueInfoReply,
-                        0,
-                        NULL)) {
-        ls_syslog(LOG_ERR, "\
-%s: failed encode data to %s", __func__, sockAdd2Str_(from));
-        freeQueueInfoReply(&qInfoReply, replyStruct);
-        FREEUP(reply_buf);
-        xdr_destroy(&xdrs2);
-        return -1;
-    }
-
-    if (chanWrite_(chfd, reply_buf, XDR_GETPOS(&xdrs2)) <= 0) {
-        ls_syslog(LOG_ERR, "\
-%s: failed write() %d bytes to %s", __func__,
-                  XDR_GETPOS(&xdrs2), sockAdd2Str_(from));
-        freeQueueInfoReply(&qInfoReply, replyStruct);
-        FREEUP(reply_buf);
-        xdr_destroy(&xdrs2);
-        return -1;
-    }
-
+    result = sendQueryReply(chfd, reply, replyStruct,
+                            compact ? xdr_o_queueOutputReply : xdr_queueInfoReply);
     freeQueueInfoReply(&qInfoReply, replyStruct);
-    FREEUP(reply_buf);
-    xdr_destroy(&xdrs2);
-    return 0;
+    return result;
 }
 
 int

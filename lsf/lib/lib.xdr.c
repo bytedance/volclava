@@ -109,7 +109,8 @@ xdr_encodeMsg(XDR *xdrs,
 {
     int len;
 
-    XDR_SETPOS(xdrs, LSF_HEADER_LEN);
+    if (!XDR_SETPOS(xdrs, LSF_HEADER_LEN))
+        return FALSE;
 
     hdr->version = VOLCLAVA_VERSION;
 
@@ -126,12 +127,116 @@ xdr_encodeMsg(XDR *xdrs,
     len = XDR_GETPOS(xdrs);
     hdr->length = len - LSF_HEADER_LEN;
 
-    XDR_SETPOS(xdrs, 0);
-    if (!xdr_LSFHeader(xdrs, hdr))
-        return FALSE;
+    return XDR_SETPOS(xdrs, 0) && xdr_LSFHeader(xdrs, hdr) &&
+           XDR_SETPOS(xdrs, len);
+}
 
-    XDR_SETPOS(xdrs, len);
+/* These message decoders use xdrmem, whose x_handy is the unread byte count. */
+bool_t
+xdr_has_elements(XDR *xdrs, size_t count, size_t minimum)
+{
+    return xdrs->x_op != XDR_DECODE || !minimum ||
+           count <= xdrs->x_handy / minimum;
+}
+
+bool_t
+xdr_budget_take(size_t *remaining, size_t count, size_t width)
+{
+    if (width && count > *remaining / width) {
+        errno = EMSGSIZE;
+        return FALSE;
+    }
+    *remaining -= count * width;
     return TRUE;
+}
+
+/* Count with the real codec, including the seek/backfill of legacy elements. */
+struct xdr_reply_size {
+    size_t limit, pos;
+    int exceeded;
+};
+
+static bool_t
+replySizeSeek(XDR *xdrs, u_int pos)
+{
+    struct xdr_reply_size *size = xdrs->x_private;
+
+    if (pos > size->limit) {
+        size->exceeded = TRUE;
+        return FALSE;
+    }
+    size->pos = pos;
+    return TRUE;
+}
+
+static u_int
+replySizePosition(XDR *xdrs)
+{
+    struct xdr_reply_size *size = xdrs->x_private;
+    return size->pos;
+}
+
+static bool_t
+replySizeBytes(XDR *xdrs, const char *data, u_int length)
+{
+    struct xdr_reply_size *size = xdrs->x_private;
+
+    if (length > size->limit - size->pos) {
+        size->exceeded = TRUE;
+        return FALSE;
+    }
+    size->pos += length;
+    return TRUE;
+}
+
+static bool_t
+replySizeLong(XDR *xdrs, const long *value)
+{
+    return replySizeBytes(xdrs, NULL, NET_INTSIZE_);
+}
+
+static int32_t *
+replySizeInline(XDR *xdrs, u_int length)
+{
+    return NULL;
+}
+
+int
+xdr_encodeReply(char **packet, char *data, struct LSFHeader *hdr,
+                bool_t (*codec)(), size_t payloadLimit)
+{
+    static const struct xdr_ops sizeOps = {
+        .x_putlong = replySizeLong,
+        .x_putbytes = replySizeBytes,
+        .x_getpostn = replySizePosition,
+        .x_setpostn = replySizeSeek,
+        .x_inline = replySizeInline
+    };
+    struct xdr_reply_size size = {0};
+    XDR measure = {.x_op = XDR_ENCODE, .x_ops = &sizeOps, .x_private = &size};
+    XDR xdrs;
+    bool_t ok;
+
+    *packet = NULL;
+    size.limit = MIN(payloadLimit, INT_MAX - LSF_HEADER_LEN) + LSF_HEADER_LEN;
+    errno = 0;
+    if (!xdr_encodeMsg(&measure, data, hdr, codec, 0, NULL))
+        return size.exceeded || errno == EMSGSIZE ? XDR_REPLY_TOO_LARGE :
+               errno == ENOMEM ? XDR_REPLY_NO_MEMORY : XDR_REPLY_INVALID;
+
+    *packet = malloc(size.pos);
+    if (!*packet)
+        return XDR_REPLY_NO_MEMORY;
+    xdrmem_create(&xdrs, *packet, size.pos, XDR_ENCODE);
+    errno = 0;
+    ok = xdr_encodeMsg(&xdrs, data, hdr, codec, 0, NULL) &&
+         XDR_GETPOS(&xdrs) == size.pos;
+    xdr_destroy(&xdrs);
+    if (!ok) {
+        FREEUP(*packet);
+        return errno == ENOMEM ? XDR_REPLY_NO_MEMORY : XDR_REPLY_INVALID;
+    }
+    return (int)size.pos;
 }
 
 bool_t
@@ -144,18 +249,19 @@ xdr_arrayElement(XDR *xdrs,
     int nextElementOffset, pos;
     char *cp;
 
-    va_start(ap, xdr_func);
-
     pos = XDR_GETPOS(xdrs);
 
     if (xdrs->x_op == XDR_ENCODE) {
-        XDR_SETPOS(xdrs, pos + NET_INTSIZE_);
+        if (!XDR_SETPOS(xdrs, pos + NET_INTSIZE_))
+            return FALSE;
     } else {
         if (!xdr_int(xdrs, &nextElementOffset))
             return (FALSE);
     }
 
+    va_start(ap, xdr_func);
     cp = va_arg(ap, char *);
+    va_end(ap);
     if (cp) {
         if (!(*xdr_func)(xdrs, data, hdr, cp))
             return (FALSE);
@@ -166,14 +272,15 @@ xdr_arrayElement(XDR *xdrs,
 
     if (xdrs->x_op == XDR_ENCODE) {
         nextElementOffset = XDR_GETPOS(xdrs) - pos;
-        XDR_SETPOS(xdrs, pos);
-        if (!xdr_int(xdrs, &nextElementOffset))
-            return (FALSE);
+        if (!XDR_SETPOS(xdrs, pos) || !xdr_int(xdrs, &nextElementOffset))
+            return FALSE;
     }
 
 
-    XDR_SETPOS(xdrs, pos + nextElementOffset);
-    return (TRUE);
+    return nextElementOffset >= NET_INTSIZE_ &&
+           nextElementOffset <= INT_MAX - pos &&
+           (u_int)(pos + nextElementOffset) >= XDR_GETPOS(xdrs) &&
+           XDR_SETPOS(xdrs, pos + nextElementOffset);
 }
 
 bool_t

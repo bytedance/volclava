@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <syslog.h>
 #include "lib.h"
+#include "lib.xdr.h"
 #include "lproto.h"
 #include "lib.osal.h"
 #include <execinfo.h> 
@@ -1120,8 +1121,7 @@ chanRpc_(int chfd, struct Buffer *in, struct Buffer *out,
     }
     xdr_destroy(&xdrs);
 
-#define MAXMSGLEN     (1<<28)
-    if (outhdr->length > MAXMSGLEN) {
+    if (outhdr->length > LSF_MAX_FRAME_BODY) {
         lserrno = LSE_PROTOCOL;
         return(-1);
     }

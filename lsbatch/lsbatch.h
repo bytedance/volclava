@@ -474,7 +474,8 @@
 #define    LSBE_INTERACTIVE_IN_PACK 143
 #define    LSBE_PACK_IN_PACK        144
 #define    LSBE_MOD_JLIMIT          145
-#define    LSBE_NUM_ERR             146
+#define    LSBE_REPLY_TOO_LARGE     146
+#define    LSBE_NUM_ERR             147
 
 #define  SUB_JOB_NAME       0x01
 #define  SUB_QUEUE          0x02

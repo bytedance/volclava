@@ -160,6 +160,7 @@ extern int            selectQmbdSocketSyncJgrps(struct jobInfoReq *,
 
 extern int packJobInfo(struct jData *, int, char **, int, int, int);
 extern int chanWriteQmbdShmJobOutput(int, struct jobMetaData *, int, const struct output_schema *);
+extern int sendJobOutputError(int, int);
 extern int transcodeJobOutput(char *, int, int, char **, const struct output_schema *);
 
 #endif
