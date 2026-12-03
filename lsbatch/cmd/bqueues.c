@@ -179,13 +179,13 @@ main(int argc, char **argv)
     else
         queues = NULL;
 
-    TIMEIT(0, (queueInfo = lsb_queueinfo_indexed(queues,
+    TIMEIT(0, (queueInfo = lsb_queueinfo_fmt(queues,
                                                 &numQueues,
                                                 host,
                                                 user,
                                                 0,
                                                 schema)),
-           "lsb_queueinfo_indexed");
+           "lsb_queueinfo_fmt");
     if (!queueInfo) {
         if (oflag && lsberrno == LSBE_PROTOCOL) {
             fprintf(stderr, "Server version does not support custom output.\n");

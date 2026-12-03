@@ -211,7 +211,7 @@ xdr_time_t(XDR *xdrs, time_t *t)
 }
 
 bool_t
-xdr_outputSchema(XDR *xdrs, struct output_schema *schema, int limit)
+xdr_o_schema(XDR *xdrs, struct output_schema *schema, int limit)
 {
     int i, previous = -1;
     if (!xdr_int(xdrs, &schema->count) ||
@@ -225,6 +225,28 @@ xdr_outputSchema(XDR *xdrs, struct output_schema *schema, int limit)
         previous = *index;
     }
     return TRUE;
+}
+
+bool_t
+xdr_o_field(XDR *xdrs, void *row, const struct xdr_o_field *field)
+{
+    void *value = (char *)row + field->offset;
+
+    switch (field->type) {
+    case XDR_O_INT:
+        return xdr_int(xdrs, value);
+    case XDR_O_SHORT:
+        return xdr_short(xdrs, value);
+    case XDR_O_FLOAT:
+        return xdr_float(xdrs, value);
+    case XDR_O_STRING:
+        return xdr_var_string(xdrs, value);
+    case XDR_O_TIME:
+        return xdr_time_t(xdrs, value);
+    case XDR_O_CUSTOM:
+        return field->codec(xdrs, value);
+    }
+    return FALSE;
 }
 
 int

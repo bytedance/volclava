@@ -27,23 +27,12 @@
 struct queueInfoEnt *
 lsb_queueinfo (char **queues, int *numQueues, char *hosts, char *users, int options)
 {
-    return lsb_queueinfo_fields(queues, numQueues, hosts, users, options,
+    return lsb_queueinfo_fmt(queues, numQueues, hosts, users, options,
                                 NULL);
 }
 
 struct queueInfoEnt *
-lsb_queueinfo_fields(char **queues, int *numQueues, char *hosts, char *users,
-                     int options, const char *outputFields)
-{
-    struct output_schema schema;
-
-    fmt_named_schema(outputFields, output_queue_fields, OUTPUT_QUEUE_FIELDS_COUNT, &schema);
-    return lsb_queueinfo_indexed(queues, numQueues, hosts, users, options,
-        outputFields && *outputFields ? &schema : NULL);
-}
-
-struct queueInfoEnt *
-lsb_queueinfo_indexed(char **queues, int *numQueues, char *hosts, char *users,
+lsb_queueinfo_fmt(char **queues, int *numQueues, char *hosts, char *users,
                      int options, const struct output_schema *schema)
 {
     mbdReqType mbdReqtype;
@@ -200,14 +189,14 @@ lsb_queueinfo_indexed(char **queues, int *numQueues, char *hosts, char *users,
                 return NULL;
             }
             outputReply = &replies->queues;
-            xdr_lsffree(xdr_queueOutputReply, (char *)outputReply, &hdr);
+            xdr_lsffree(xdr_o_queueOutputReply, (char *)outputReply, &hdr);
             memset(outputReply, 0, sizeof(*outputReply));
             xdrmem_create(&xdrs2, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-            i = xdr_queueOutputReply(&xdrs2, outputReply, &hdr);
+            i = xdr_o_queueOutputReply(&xdrs2, outputReply, &hdr);
             xdr_destroy(&xdrs2);
             free(reply_buf);
             if (!i) {
-                xdr_lsffree(xdr_queueOutputReply, (char *)outputReply, &hdr);
+                xdr_lsffree(xdr_o_queueOutputReply, (char *)outputReply, &hdr);
                 lsberrno = LSBE_XDR;
                 return NULL;
             }

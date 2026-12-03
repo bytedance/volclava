@@ -251,7 +251,7 @@ extern void initLSFHeader_(struct LSFHeader *);
 extern struct group *mygetgrnam( const char *name);
 extern void *myrealloc(void *ptr, size_t size);
 struct output_schema;
-struct hostInfo *ls_gethostinfo_indexed(char *, int *, char **, int, int,
+struct hostInfo *ls_gethostinfo_fmt(char *, int *, char **, int, int,
     const struct output_schema *);
 
 extern char *getNextToken(char **sp);

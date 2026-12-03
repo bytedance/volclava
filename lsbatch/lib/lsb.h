@@ -105,11 +105,11 @@ extern int authTicketTokens_(struct lsfAuth *, char *);
     
 extern char *getNextValue0(char **line, char, char);
 struct output_schema;
-struct jobInfoHead *lsb_openjobinfo_a_indexed(LS_LONG_INT, char *, char *,
+struct jobInfoHead *lsb_openjobinfo_a_fmt(LS_LONG_INT, char *, char *,
     char *, char *, int, const struct output_schema *);
-struct hostInfoEnt *lsb_hostinfo_ex_indexed(char **, int *, char *, int,
+struct hostInfoEnt *lsb_hostinfo_ex_fmt(char **, int *, char *, int,
     const struct output_schema *);
-struct queueInfoEnt *lsb_queueinfo_indexed(char **, int *, char *, char *, int,
+struct queueInfoEnt *lsb_queueinfo_fmt(char **, int *, char *, char *, int,
     const struct output_schema *);
 
 extern int readNextPacket(char **, int, struct LSFHeader *, int);

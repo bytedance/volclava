@@ -44,10 +44,8 @@ static void do_options(int, char **, int *, char **, char **,
 static int  skip_job(struct jobInfoEnt *);
 static void displayJobs(struct jobInfoEnt *, struct jobInfoHead *,
                         int, int);
-static void displayO(struct jobInfoEnt *, struct jobInfoHead *,
-                     int, int, const struct fmt_request *);
-static cJSON *displayJson(struct jobInfoEnt *, struct jobInfoHead *,
-                          int, int, const struct fmt_request *);
+static void displayO(struct jobInfoEnt *, const struct fmt_request *);
+static cJSON *displayJson(struct jobInfoEnt *, const struct fmt_request *);
 static int parseJobOutputFormat(char *, struct fmt_request *);
 
 static LS_LONG_INT *usrJids;
@@ -206,14 +204,14 @@ main (int argc, char **argv)
         exit(-1);
     }
 
-    TIMEIT(0, (jInfoH = lsb_openjobinfo_a_indexed(jobId,
+    TIMEIT(0, (jInfoH = lsb_openjobinfo_a_fmt(jobId,
                                                  jobName,
                                                  user,
                                                  queue,
                                                  host,
                                                  options,
                                                  schema)),
-           "lsb_openjobinfo_a_indexed");
+           "lsb_openjobinfo_a_fmt");
     if (jInfoH == NULL) {
         if (format == O_FORMAT && lsberrno == LSBE_PROTOCOL) {
             fprintf(stderr, "Server version does not support custom output.\n");
@@ -315,12 +313,9 @@ main (int argc, char **argv)
             continue;
         }
 
-        if (normalizeCpu) {
-            float cpuTime = job->cpuTime > 0 ? job->cpuTime
-                           : job->runRusage.utime + job->runRusage.stime;
-            job->cpuTime = normalizeCpuTime(cpuTime,
+        if (normalizeCpu && job->cpuTime > 0)
+            job->cpuTime = normalizeCpuTime(job->cpuTime,
                                            getJobHostFactor(job, NULL), cpuFactor);
-        }
 
         if (format ==  LONG_FORMAT || format == UF_FORMAT) {
             if (i > 0) {
@@ -341,14 +336,11 @@ main (int argc, char **argv)
             }
         }
         else if (format == O_FORMAT) {
-
             if (jsonflag) {
-                jobJsonItem = displayJson(job, jInfoH, options, format,
-                                          &formatRequest);
+                jobJsonItem = displayJson(job, &formatRequest);
                 cJSON_AddItemToArray(jobJsonArray, jobJsonItem);
-            } else {
-                displayO(job, jInfoH, options, format, &formatRequest);
-            }
+            } else
+                displayO(job, &formatRequest);
         }
         else
             displayJobs(job, jInfoH, options, format);
@@ -904,67 +896,56 @@ cleanup:
 
 }
 
-struct jobOutputRecord {
-    struct jobInfoEnt *job;
-    struct submit *submitInfo;
-    char *status;
-    char osUserName[MAXLINELEN];
-    char *execHost;
-    char *jobName;
-    char *pids;
-    char submitTime[64];
-};
-
-/* Preserve the upstream first-host/first-compressed-group convention. */
-static char *
-makeExecHostString(struct jobInfoEnt *job)
+/* The short host list displays the first consecutive group. */
+static const char *
+job_exec_host(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    NAMELIST *hosts;
-    char *value;
+    const char *host;
+    int count = 1, i;
     size_t needed;
 
     if (IS_PEND(job->status))
-        return strdup("-");
+        return "-";
     if (job->numExHosts <= 0 || !job->exHosts)
-        return strdup("   -   ");
-    if (!job->exHosts[0])
-        return strdup("-");
-    if (lsbParams[LSB_SHORT_HOSTLIST].paramValue && job->numExHosts > 1 &&
-        strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") == 0) {
-        hosts = lsb_compressStrList(job->exHosts, job->numExHosts);
-        if (!hosts || hosts->listSize <= 0 || !hosts->names[0])
-            return NULL;
-        needed = strlen(hosts->names[0]) + 32;
-        value = malloc(needed);
-        if (value)
-            snprintf(value, needed, "%d*%s", hosts->counter[0], hosts->names[0]);
-        return value;
+        return "   -   ";
+    host = job->exHosts[0];
+    if (!host)
+        return "-";
+    if (job->numExHosts == 1 || !lsbParams[LSB_SHORT_HOSTLIST].paramValue ||
+        strcmp(lsbParams[LSB_SHORT_HOSTLIST].paramValue, "1") != 0)
+        return host;
+
+    for (i = 1; i < job->numExHosts; i++) {
+        if (!job->exHosts[i])
+            continue;
+        if (strcmp(host, job->exHosts[i]) != 0)
+            break;
+        count++;
     }
-    return strdup(job->exHosts[0]);
+    needed = strlen(host) + 32;
+    *allocated = malloc(needed);
+    if (*allocated)
+        snprintf(*allocated, needed, "%d*%s", count, host);
+    return *allocated;
 }
 
-static char *
-makeJobNameString(struct jobInfoEnt *job)
+static const char *
+job_job_name(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
     const char *name = job->submit.jobName;
-    const char *bracket = NULL;
+    const char *bracket;
     size_t base_len;
     char suffix[32];
     size_t suffix_len = 0;
     char *value;
 
     if (!name)
-        return strdup("-");
-    base_len = strlen(name);
-
-    if (LSB_ARRAY_IDX(job->jobId)) {
-        bracket = strchr(name, '[');
-        if (bracket) {
-            base_len = (size_t)(bracket - name);
-            snprintf(suffix, sizeof(suffix), "[%d]", LSB_ARRAY_IDX(job->jobId));
-            suffix_len = strlen(suffix);
-        }
-    }
+        return "-";
+    if (!LSB_ARRAY_IDX(job->jobId) || !(bracket = strchr(name, '[')))
+        return name;
+    base_len = bracket - name;
+    snprintf(suffix, sizeof(suffix), "[%d]", LSB_ARRAY_IDX(job->jobId));
+    suffix_len = strlen(suffix);
 
     if (base_len > SIZE_MAX - suffix_len - 1)
         return NULL;
@@ -974,11 +955,12 @@ makeJobNameString(struct jobInfoEnt *job)
     memcpy(value, name, base_len);
     memcpy(value + base_len, suffix, suffix_len);
     value[base_len + suffix_len] = '\0';
+    *allocated = value;
     return value;
 }
 
-static char *
-makePidsString(struct jobInfoEnt *job)
+static const char *
+job_pids(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
     size_t needed = 1;
     size_t used = 0;
@@ -986,7 +968,7 @@ makePidsString(struct jobInfoEnt *job)
     int i;
 
     if (job->runRusage.npids <= 0 || !job->runRusage.pidInfo)
-        return strdup("-");
+        return "-";
 
     for (i = 0; i < job->runRusage.npids; i++) {
         char number[32];
@@ -1014,61 +996,8 @@ makePidsString(struct jobInfoEnt *job)
         }
         used += (size_t)written;
     }
+    *allocated = value;
     return value;
-}
-
-static int
-prepareJobOutputRecord(struct jobInfoEnt *job,
-                       const struct fmt_request *request,
-                       struct jobOutputRecord *record)
-{
-    memset(record, 0, sizeof(*record));
-    record->job = job;
-    record->submitInfo = &job->submit;
-
-    if (request->selected[JOB_UI_STAT])
-        record->status = get_status(job);
-
-    if (request->selected[JOB_UI_USER]) {
-        if (!job->user) {
-            strcpy(record->osUserName, "-");
-        } else if (getOSUserName_(job->user, record->osUserName,
-                                  MAXLINELEN) != 0) {
-            strncpy(record->osUserName, job->user, MAXLINELEN);
-            record->osUserName[MAXLINELEN - 1] = '\0';
-        }
-    }
-
-    if (request->selected[JOB_UI_SUBMIT_TIME]) {
-        strcpy(record->submitTime,
-               _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M,
-                           &job->submitTime));
-    }
-
-    if (request->selected[JOB_UI_EXEC_HOST])
-        record->execHost = makeExecHostString(job);
-    if (request->selected[JOB_UI_JOB_NAME])
-        record->jobName = makeJobNameString(job);
-    if (request->selected[JOB_UI_PIDS])
-        record->pids = makePidsString(job);
-
-    if ((request->selected[JOB_UI_EXEC_HOST]
-         && !record->execHost)
-        || (request->selected[JOB_UI_JOB_NAME]
-            && !record->jobName)
-        || (request->selected[JOB_UI_PIDS]
-            && !record->pids))
-        return -1;
-    return 0;
-}
-
-static void
-freeJobOutputRecord(struct jobOutputRecord *record)
-{
-    free(record->execHost);
-    free(record->jobName);
-    free(record->pids);
-    memset(record, 0, sizeof(*record));
 }
 
 static const char *
@@ -1089,12 +1018,12 @@ usageValue(double value, int precision, const char *unit, char *buf, size_t bufl
 }
 
 static const char *
-runtimeMemory(struct jobInfoEnt *job, int kb, char *buf, size_t buflen)
+runtimeMemory(int kb, char *buf, size_t buflen)
 {
     static const char *const units[] = {"Kbytes", "Mbytes", "Gbytes", "Tbytes"};
     double value = kb;
     int unit = 0;
-    if (kb < 0 || (!kb && !job->jRusageUpdateTime && !job->startTime))
+    if (kb <= 0)
         return "-";
     while (value >= 1024 && unit < 3) {
         value /= 1024;
@@ -1116,139 +1045,103 @@ summaryMemory(int kb, char *buf, size_t buflen)
 }
 
 static const char *
-job_jobid(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_jobid(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%d", LSB_ARRAY_JOBID(record->job->jobId));
+    snprintf(buf, buflen, "%d", LSB_ARRAY_JOBID(job->jobId));
     return buf;
 }
 
 static const char *
-job_jobindex(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_jobindex(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%d", LSB_ARRAY_IDX(record->job->jobId));
+    snprintf(buf, buflen, "%d", LSB_ARRAY_IDX(job->jobId));
     return buf;
 }
 
 static const char *
-job_user(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_user(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%s", record->osUserName);
-    return buf;
+    if (!job->user)
+        return "-";
+    return getOSUserName_(job->user, buf, buflen) == 0 ? buf : job->user;
 }
 
 static const char *
-job_stat(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_stat(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%s", record->status);
-    return buf;
+    return get_status(job);
 }
 
 static const char *
-job_queue(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_queue(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%s",
-             record->submitInfo->queue
-             ? record->submitInfo->queue : "-");
-    return buf;
+    return job->submit.queue ? job->submit.queue : "-";
 }
 
 static const char *
-job_from_host(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_from_host(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%s",
-             record->job->fromHost ? record->job->fromHost : "-");
-    return buf;
+    return job->fromHost ? job->fromHost : "-";
 }
 
 static const char *
-job_exec_host(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_submit_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return record->execHost;
+    return job->submitTime > 0
+           ? _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M, &job->submitTime) : "-";
 }
 
 static const char *
-job_job_name(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_proj_name(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return record->jobName;
+    return job->submit.projectName ? job->submit.projectName : "-";
 }
 
 static const char *
-job_submit_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_cpu_used(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    snprintf(buf, buflen, "%s", record->submitTime);
-    return buf;
-}
-
-static const char *
-job_proj_name(struct jobOutputRecord *record, char *buf, size_t buflen)
-{
-    snprintf(buf, buflen, "%s",
-             record->job->submit.projectName
-             ? record->job->submit.projectName : "-");
-    return buf;
-}
-
-static const char *
-job_cpu_used(struct jobOutputRecord *record, char *buf, size_t buflen)
-{
-    double cpu = record->job->cpuTime > 0 ? record->job->cpuTime :
-                 record->job->runRusage.utime + record->job->runRusage.stime;
-    if (!isfinite(cpu) || cpu < 0 ||
-        (!cpu && !record->job->jRusageUpdateTime && !record->job->startTime))
+    double cpu = job->cpuTime;
+    if (!isfinite(cpu) || cpu <= 0)
         return "-";
     return usageValue(cpu, 1, "second(s)", buf, buflen);
 }
 
 static const char *
-job_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return runtimeMemory(record->job, record->job->runRusage.mem, buf, buflen);
+    return runtimeMemory(job->runRusage.mem, buf, buflen);
 }
 
 static const char *
-job_max_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_max_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return summaryMemory(record->job->maxMem, buf, buflen);
+    return summaryMemory(job->maxMem, buf, buflen);
 }
 
 static const char *
-job_swap(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_swap(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return runtimeMemory(record->job, record->job->runRusage.swap, buf, buflen);
+    return runtimeMemory(job->runRusage.swap, buf, buflen);
 }
 
 static const char *
-job_pids(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_start_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return record->pids;
+    return job->startTime > 0 ? Time2String(job->startTime) : "-";
 }
 
 static const char *
-job_start_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_finish_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    if (record->job->startTime == 0)
-        snprintf(buf, buflen, "-");
-    else
-        snprintf(buf, buflen, "%s", Time2String(record->job->startTime));
-    return buf;
+    return job->endTime > 0 ? Time2String(job->endTime) : "-";
 }
 
 static const char *
-job_finish_time(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_exit_code(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    if (record->job->endTime == 0)
-        snprintf(buf, buflen, "-");
-    else
-        snprintf(buf, buflen, "%s", Time2String(record->job->endTime));
-    return buf;
-}
-
-static const char *
-job_exit_code(struct jobOutputRecord *record, char *buf, size_t buflen)
-{
-    if (IS_FINISH(record->job->status)) {
+    if (IS_FINISH(job->status)) {
         LS_WAIT_T wStatus;
-        LS_STATUS(wStatus) = record->job->exitStatus;
+        LS_STATUS(wStatus) = job->exitStatus;
         /* Keep upstream semantics pending a separate signal-exit decision. */
         snprintf(buf, buflen, "%d", WEXITSTATUS(wStatus));
     } else {
@@ -1258,12 +1151,12 @@ job_exit_code(struct jobOutputRecord *record, char *buf, size_t buflen)
 }
 
 static const char *
-job_avg_mem(struct jobOutputRecord *record, char *buf, size_t buflen)
+job_avg_mem(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return summaryMemory(record->job->avgMem, buf, buflen);
+    return summaryMemory(job->avgMem, buf, buflen);
 }
 
-static const char *(*const job_getters[OUTPUT_JOB_FIELDS_COUNT])(struct jobOutputRecord *record, char *buf, size_t buflen) = {
+static const char *(*const job_getters[OUTPUT_JOB_FIELDS_COUNT])(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated) = {
     [JOB_UI_JOBID] = job_jobid,
     [JOB_UI_JOBINDEX] = job_jobindex,
     [JOB_UI_USER] = job_user,
@@ -1276,13 +1169,13 @@ static const char *(*const job_getters[OUTPUT_JOB_FIELDS_COUNT])(struct jobOutpu
     [JOB_UI_PROJ_NAME] = job_proj_name,
     [JOB_UI_CPU_USED] = job_cpu_used,
     [JOB_UI_MEM] = job_mem,
-    [JOB_UI_MAX_MEM] = job_max_mem,
     [JOB_UI_SWAP] = job_swap,
+    [JOB_UI_MAX_MEM] = job_max_mem,
+    [JOB_UI_AVG_MEM] = job_avg_mem,
     [JOB_UI_PIDS] = job_pids,
     [JOB_UI_START_TIME] = job_start_time,
     [JOB_UI_FINISH_TIME] = job_finish_time,
     [JOB_UI_EXIT_CODE] = job_exit_code,
-    [JOB_UI_AVG_MEM] = job_avg_mem,
 };
 
 static int
@@ -1299,15 +1192,10 @@ parseJobOutputFormat(char *fieldName, struct fmt_request *request)
     return 0;
 }
 
-/*
- * display jobs with -o option
- */
 static void
-displayO(struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
-         int options, int format, const struct fmt_request *request)
+displayO(struct jobInfoEnt *job, const struct fmt_request *request)
 {
-    static char first = TRUE;
-    struct jobOutputRecord record;
+    static int first = TRUE;
     char value[MAXLINELEN];
     int i;
 
@@ -1317,58 +1205,57 @@ displayO(struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
             fmt_output_print_header(stdout, request);
     }
 
-    if (prepareJobOutputRecord(job, request, &record) < 0) {
-        freeJobOutputRecord(&record);
-        lsberrno = LSBE_NO_MEM;
-        lsb_perror("prepareJobOutputRecord");
-        exit(-1);
-    }
-
     for (i = 0; i < request->num_columns; i++) {
-        const char *fieldValue = job_getters[request->columns[i].ui_index](&record, value, sizeof(value));
-        fmt_output_print_value(stdout, request, i, fieldValue);
-    }
-    fmt_output_print_eol(stdout);
+        int index = request->columns[i].ui_index;
+        char *allocated = NULL;
+        const char *fieldValue = job_getters[index](job, value, sizeof(value), &allocated);
 
-    freeJobOutputRecord(&record);
-}
-
-/*
- * display jobs in json format, in conjunction with -o option.
- */
-cJSON
-*displayJson(struct jobInfoEnt *job, struct jobInfoHead *jInfoH,
-             int options, int format, const struct fmt_request *request)
-{
-    struct jobOutputRecord record;
-    char value[MAXLINELEN];
-    int i;
-    cJSON *jobItem = cJSON_CreateObject();
-
-    if (prepareJobOutputRecord(job, request, &record) < 0) {
-        freeJobOutputRecord(&record);
-        cJSON_Delete(jobItem);
-        lsberrno = LSBE_NO_MEM;
-        lsb_perror("prepareJobOutputRecord");
-        exit(-1);
-    }
-
-    if (!jobItem) { freeJobOutputRecord(&record); exit(-1); }
-    for (i = 0; i < request->num_columns; i++) {
-        const char *fieldValue = job_getters[request->columns[i].ui_index](&record, value, sizeof(value));
-        /* Upstream JSON uses an empty execution host for pending jobs. */
-        if (request->columns[i].ui_index == JOB_UI_EXEC_HOST &&
-            IS_PEND(job->status))
-            fieldValue = "";
-        if (fmt_json_value(jobItem, request, i, fieldValue) < 0) {
-            freeJobOutputRecord(&record);
-            cJSON_Delete(jobItem);
+        if (!fieldValue) {
+            lsberrno = LSBE_NO_MEM;
+            lsb_perror("bjobs -o");
             exit(-1);
         }
+        fmt_output_print_value(stdout, request, i, fieldValue);
+        free(allocated);
     }
+    fmt_output_print_eol(stdout);
+}
 
-    freeJobOutputRecord(&record);
-    return jobItem;
+static cJSON *
+displayJson(struct jobInfoEnt *job, const struct fmt_request *request)
+{
+    cJSON *record = cJSON_CreateObject();
+    char value[MAXLINELEN];
+    int i;
+
+    if (!record)
+        goto noMemory;
+
+    for (i = 0; i < request->num_columns; i++) {
+        int index = request->columns[i].ui_index;
+        char *allocated = NULL;
+        const char *fieldValue;
+        int result;
+
+        /* Preserve the empty JSON execution host for pending jobs. */
+        if (index == JOB_UI_EXEC_HOST && IS_PEND(job->status))
+            fieldValue = "";
+        else
+            fieldValue = job_getters[index](job, value, sizeof(value), &allocated);
+        if (!fieldValue)
+            goto noMemory;
+        result = fmt_json_value(record, request, i, fieldValue);
+        free(allocated);
+        if (result < 0)
+            goto noMemory;
+    }
+    return record;
+
+noMemory:
+    cJSON_Delete(record);
+    lsberrno = LSBE_NO_MEM;
+    lsb_perror("bjobs -o");
+    exit(-1);
 }
 
 static int

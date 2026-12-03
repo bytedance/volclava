@@ -42,8 +42,8 @@ freeQueryOutputReplies(void *data)
 {
     struct queryOutputReplies *replies = data;
 
-    xdr_lsffree(xdr_hostOutputReply, (char *)&replies->hosts, NULL);
-    xdr_lsffree(xdr_queueOutputReply, (char *)&replies->queues, NULL);
+    xdr_lsffree(xdr_o_hostOutputReply, (char *)&replies->hosts, NULL);
+    xdr_lsffree(xdr_o_queueOutputReply, (char *)&replies->queues, NULL);
     free(replies);
 }
 

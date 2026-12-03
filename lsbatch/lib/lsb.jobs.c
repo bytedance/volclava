@@ -35,7 +35,6 @@ extern int _lsb_recvtimeout;
 
 static __thread int mbdSock = -1;
 static __thread int compactJobOutput = FALSE;
-static __thread struct jobInfoEnt compactJob;
 static __thread struct output_schema sessionSchema;
 static __thread int jobInfoRemaining;
 
@@ -48,24 +47,25 @@ updateJobInfoRemaining(int *more)
         *more = jobInfoRemaining;
 }
 
-static void
-freeCompactJob(void)
-{
-    XDR xdrs = {0};
-    xdrs.x_op = XDR_FREE;
-    xdr_jobOutputRow(&xdrs, &compactJob, &sessionSchema);
-    memset(&compactJob, 0, sizeof(compactJob));
-}
-
 static struct jobInfoEnt *
 readCompactJobOutput(char *buffer, struct LSFHeader *hdr, int *more)
 {
+    static __thread struct jobInfoEnt compactJob;
     static char empty[] = "";
-    XDR xdrs;
+    XDR xdrs = {0};
 
-    freeCompactJob();
+    xdrs.x_op = XDR_FREE;
+    xdr_o_jobOutputRow(&xdrs, &compactJob, &sessionSchema);
+    memset(&compactJob, 0, sizeof(compactJob));
+    if (!hdr)
+        return NULL;
+    if (!buffer || !hdr->length) {
+        lsberrno = LSBE_XDR;
+        return NULL;
+    }
+
     xdrmem_create(&xdrs, buffer, XDR_DECODE_SIZE_(hdr->length), XDR_DECODE);
-    if (!xdr_jobOutputRow(&xdrs, &compactJob, &sessionSchema) ||
+    if (!xdr_o_jobOutputRow(&xdrs, &compactJob, &sessionSchema) ||
         XDR_GETPOS(&xdrs) != hdr->length) {
         xdr_destroy(&xdrs);
         lsberrno = LSBE_XDR;
@@ -123,24 +123,12 @@ struct jobInfoHead *
 lsb_openjobinfo_a (LS_LONG_INT jobId, char *jobName, char *userName,
                  char *queueName, char *hostName, int options)
 {
-    return lsb_openjobinfo_a_fields(jobId, jobName, userName, queueName,
+    return lsb_openjobinfo_a_fmt(jobId, jobName, userName, queueName,
                                     hostName, options, NULL);
 }
 
 struct jobInfoHead *
-lsb_openjobinfo_a_fields(LS_LONG_INT jobId, char *jobName, char *userName,
-                         char *queueName, char *hostName, int options,
-                         const char *outputFields)
-{
-    struct output_schema schema;
-
-    fmt_named_schema(outputFields, output_job_fields, OUTPUT_JOB_FIELDS_COUNT, &schema);
-    return lsb_openjobinfo_a_indexed(jobId, jobName, userName, queueName, hostName, options,
-        outputFields && *outputFields ? &schema : NULL);
-}
-
-struct jobInfoHead *
-lsb_openjobinfo_a_indexed(LS_LONG_INT jobId, char *jobName, char *userName,
+lsb_openjobinfo_a_fmt(LS_LONG_INT jobId, char *jobName, char *userName,
                          char *queueName, char *hostName, int options,
                          const struct output_schema *schema)
 {
@@ -300,7 +288,7 @@ lsb_openjobinfo_a_indexed(LS_LONG_INT jobId, char *jobName, char *userName,
 
 
 	xdrmem_create(&xdrs2, reply_buf, XDR_DECODE_SIZE_(cc), XDR_DECODE);
-	if (!(compactJobOutput ? xdr_jobOutputHead(&xdrs2, &head, &hdr) :
+	if (!(compactJobOutput ? xdr_o_jobOutputHead(&xdrs2, &head, &hdr) :
               xdr_jobInfoHead(&xdrs2, &jobInfoHead, &hdr)) ||
             jobInfoHead.numJobs < 0) {
             lsb_closejobinfo();
@@ -581,7 +569,8 @@ lsb_closejobinfo()
          closeSession(mbdSock);
      mbdSock = -1;
      jobInfoRemaining = 0;
-     freeCompactJob();
+     if (compactJobOutput)
+         readCompactJobOutput(NULL, NULL, NULL);
      sessionSchema.count = 0;
      compactJobOutput = FALSE;
 }
