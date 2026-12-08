@@ -1667,39 +1667,42 @@ xdr_hostDataReply(XDR *xdrs,
                          (XDR_QUERY_MEMORY_LIMIT - rowBudget)))
         return FALSE;
 
-    if (xdrs->x_op == XDR_DECODE && rows) {
-        size_t bytes = XDR_QUERY_MEMORY_LIMIT - budget;
-        float *load;
-        int *busy;
-        char *names;
+    if (xdrs->x_op == XDR_DECODE) {
+        hostDataReply->hosts = NULL;
+        if (rows) {
+            size_t bytes = XDR_QUERY_MEMORY_LIMIT - budget;
+            float *load;
+            int *busy;
+            char *names;
 
-        if (slabSize < bytes) {
-            void *next = realloc(slab, bytes);
-            if (!next) {
-                lsberrno = LSBE_NO_MEM;
-                return FALSE;
+            if (slabSize < bytes) {
+                void *next = realloc(slab, bytes);
+                if (!next) {
+                    lsberrno = LSBE_NO_MEM;
+                    return FALSE;
+                }
+                slab = next;
+                slabSize = bytes;
             }
-            slab = next;
-            slabSize = bytes;
-        }
-        hostDataReply->hosts = slab;
-        load = (float *)(hostDataReply->hosts + rows);
-        busy = (int *)(load + rows * indices * 4);
-        names = (char *)(busy + rows * words * 2);
-        for (i = 0; i < hostDataReply->numHosts; i++) {
-            struct hostInfoEnt *row = &hostDataReply->hosts[i];
-            row->loadSched = load;
-            row->loadStop = load + indices;
-            row->realLoad = load + 2 * indices;
-            row->load = load + 3 * indices;
-            load += 4 * indices;
-            row->busySched = busy;
-            row->busyStop = busy + words;
-            busy += 2 * words;
-            row->host = names;
-            row->windows = names + MAXHOSTNAMELEN + 1;
-            row->actionComment = row->windows + MAXLINELEN + 1;
-            names += nameBytes;
+            hostDataReply->hosts = slab;
+            load = (float *)(hostDataReply->hosts + rows);
+            busy = (int *)(load + rows * indices * 4);
+            names = (char *)(busy + rows * words * 2);
+            for (i = 0; i < hostDataReply->numHosts; i++) {
+                struct hostInfoEnt *row = &hostDataReply->hosts[i];
+                row->loadSched = load;
+                row->loadStop = load + indices;
+                row->realLoad = load + 2 * indices;
+                row->load = load + 3 * indices;
+                load += 4 * indices;
+                row->busySched = busy;
+                row->busyStop = busy + words;
+                busy += 2 * words;
+                row->host = names;
+                row->windows = names + MAXHOSTNAMELEN + 1;
+                row->actionComment = row->windows + MAXLINELEN + 1;
+                names += nameBytes;
+            }
         }
     }
 

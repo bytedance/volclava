@@ -53,7 +53,7 @@ lsb_hostinfo_ex_fmt(char **hosts, int *numHosts, char *resReq, int options,
     size_t requestSize;
     char *clusterName =NULL;
     struct infoReq hostInfoReq = {0};
-    struct hostDataReply reply;
+    struct hostDataReply reply = {0};
 
     if (numHosts) {
         numReq = *numHosts;                     

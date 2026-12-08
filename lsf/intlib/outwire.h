@@ -109,12 +109,21 @@ enum lim_wire_index {
     LIM_WIRE_COUNT
 };
 
-#define OUTPUT_SCHEMA_MAX_FIELDS QUEUE_WIRE_COUNT
+#define OUTPUT_SCHEMA_MAX2(a, b) ((int)(a) > (int)(b) ? (int)(a) : (int)(b))
+#define OUTPUT_SCHEMA_MAX_FIELDS \
+    OUTPUT_SCHEMA_MAX2(OUTPUT_SCHEMA_MAX2(JOB_WIRE_COUNT, HOST_WIRE_COUNT), \
+                       OUTPUT_SCHEMA_MAX2(QUEUE_WIRE_COUNT, LIM_WIRE_COUNT))
 
 struct output_schema {
     int count;
     int index[OUTPUT_SCHEMA_MAX_FIELDS];
 };
+
+typedef char output_schema_capacity_check[
+    (OUTPUT_SCHEMA_MAX_FIELDS >= (int)JOB_WIRE_COUNT &&
+     OUTPUT_SCHEMA_MAX_FIELDS >= (int)HOST_WIRE_COUNT &&
+     OUTPUT_SCHEMA_MAX_FIELDS >= (int)QUEUE_WIRE_COUNT &&
+     OUTPUT_SCHEMA_MAX_FIELDS >= (int)LIM_WIRE_COUNT) ? 1 : -1];
 
 static inline int
 output_has(const struct output_schema *schema, int index)
@@ -141,11 +150,17 @@ output_contains(const struct output_schema *reply, const struct output_schema *r
 static inline void
 output_add(struct output_schema *schema, int index)
 {
-    int i = schema->count;
+    int i;
+    if (!schema || index < 0 || schema->count < 0 ||
+        schema->count > OUTPUT_SCHEMA_MAX_FIELDS)
+        return;
+    i = schema->count;
     while (i > 0 && schema->index[i - 1] > index)
         i--;
     if (i == 0 || schema->index[i - 1] != index) {
         int j;
+        if (schema->count >= OUTPUT_SCHEMA_MAX_FIELDS)
+            return;
         for (j = schema->count; j > i; j--)
             schema->index[j] = schema->index[j - 1];
         schema->index[i] = index;
