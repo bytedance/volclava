@@ -441,13 +441,115 @@ fmt_json_value(cJSON *record, const struct fmt_request *request,
     return 0;
 }
 
+static int
+fmt_json_indent(FILE *out, int depth)
+{
+    return fprintf(out, "%*s", depth * 2, "") >= 0 ? 0 : -1;
+}
+
+static int
+fmt_json_write_string(FILE *out, const char *str)
+{
+    const unsigned char *p = (const unsigned char *)(str ? str : "");
+
+    if (fputc('"', out) == EOF)
+        return -1;
+    for (; *p; p++) {
+        switch (*p) {
+        case '"':
+            if (fputs("\\\"", out) == EOF) return -1;
+            break;
+        case '\\':
+            if (fputs("\\\\", out) == EOF) return -1;
+            break;
+        case '\b':
+            if (fputs("\\b", out) == EOF) return -1;
+            break;
+        case '\f':
+            if (fputs("\\f", out) == EOF) return -1;
+            break;
+        case '\n':
+            if (fputs("\\n", out) == EOF) return -1;
+            break;
+        case '\r':
+            if (fputs("\\r", out) == EOF) return -1;
+            break;
+        case '\t':
+            if (fputs("\\t", out) == EOF) return -1;
+            break;
+        default:
+            if (*p < 0x20) {
+                if (fprintf(out, "\\u00%02x", *p) < 0)
+                    return -1;
+            } else if (fputc(*p, out) == EOF) {
+                return -1;
+            }
+            break;
+        }
+    }
+    return fputc('"', out) == EOF ? -1 : 0;
+}
+
+static int
+fmt_json_write_node(FILE *out, const cJSON *item, int depth)
+{
+    const cJSON *child;
+    char *scalar;
+    int rc;
+
+    if (cJSON_IsObject(item)) {
+        if (!item->child)
+            return fputs("{}", out) == EOF ? -1 : 0;
+        if (fputs("{\n", out) == EOF)
+            return -1;
+        for (child = item->child; child; child = child->next) {
+            if (fmt_json_indent(out, depth + 1) != 0 ||
+                fmt_json_write_string(out, child->string) != 0 ||
+                fputc(':', out) == EOF ||
+                fmt_json_write_node(out, child, depth + 1) != 0)
+                return -1;
+            if (child->next && fputc(',', out) == EOF)
+                return -1;
+            if (fputc('\n', out) == EOF)
+                return -1;
+        }
+        return (fmt_json_indent(out, depth) == 0 &&
+                fputc('}', out) != EOF) ? 0 : -1;
+    }
+    if (cJSON_IsArray(item)) {
+        if (!item->child)
+            return fputs("[]", out) == EOF ? -1 : 0;
+        if (fputs("[\n", out) == EOF)
+            return -1;
+        for (child = item->child; child; child = child->next) {
+            if (fmt_json_indent(out, depth + 1) != 0 ||
+                fmt_json_write_node(out, child, depth + 1) != 0)
+                return -1;
+            if (child->next && fputc(',', out) == EOF)
+                return -1;
+            if (fputc('\n', out) == EOF)
+                return -1;
+        }
+        return (fmt_json_indent(out, depth) == 0 &&
+                fputc(']', out) != EOF) ? 0 : -1;
+    }
+    if (cJSON_IsString(item))
+        return fmt_json_write_string(out, item->valuestring);
+
+    scalar = cJSON_PrintUnformatted(item);
+    if (!scalar)
+        return -1;
+    rc = fputs(scalar, out) == EOF ? -1 : 0;
+    free(scalar);
+    return rc;
+}
+
 /* Takes ownership of records, including on failure. */
 int
 fmt_json_print(FILE *out, const char *command, const char *count_key,
                cJSON *records)
 {
     cJSON *root = cJSON_CreateObject();
-    char *text;
     int rc;
     if (!root || !records || !out || !command || !count_key) {
         cJSON_Delete(root);
@@ -461,9 +563,8 @@ fmt_json_print(FILE *out, const char *command, const char *count_key,
         cJSON_Delete(records);
         return -1;
     }
-    text = cJSON_Print(root);
-    rc = text && fprintf(out, "%s\n", text) >= 0 ? 0 : -1;
-    free(text);
+    rc = (fmt_json_write_node(out, root, 0) == 0 &&
+          fputc('\n', out) != EOF) ? 0 : -1;
     cJSON_Delete(root);
     return rc;
 }
