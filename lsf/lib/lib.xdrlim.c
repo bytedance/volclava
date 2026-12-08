@@ -100,6 +100,8 @@ xdr_decisionReq(XDR *xdrs, struct decisionReq *decisionReqPtr,
     if (xdrs->x_op == XDR_DECODE) {
         decisionReqPtr->resReq[0] = '\0';
         decisionReqPtr->hostType[0] = '\0';
+        decisionReqPtr->numPrefs = 0;
+        decisionReqPtr->preferredHosts = NULL;
         decisionReqPtr->schema.count = 0;
     }
 
@@ -1461,11 +1463,13 @@ xdr_o_limHostOutputReply(XDR *xdrs, struct hostInfoReply *reply,
             FREEUP(reply->hostMatrix[i].resBitMaps);
         }
         FREEUP(reply->hostMatrix);
-        if (info->resName) for (i = 0; i < info->nRes; i++) FREEUP(info->resName[i]);
-        FREEUP(info->resName);
-        for (i = 0; i < info->nTypes && i < MAXTYPES; i++) FREEUP(info->hostTypes[i]);
-        for (i = 0; i < info->nModels && i < MAXMODELS; i++) FREEUP(info->hostModels[i]);
-        memset(info, 0, sizeof(*info));
+        if (info) {
+            if (info->resName) for (i = 0; i < info->nRes; i++) FREEUP(info->resName[i]);
+            FREEUP(info->resName);
+            for (i = 0; i < info->nTypes && i < MAXTYPES; i++) FREEUP(info->hostTypes[i]);
+            for (i = 0; i < info->nModels && i < MAXMODELS; i++) FREEUP(info->hostModels[i]);
+            memset(info, 0, sizeof(*info));
+        }
         reply->nHost = 0;
         return TRUE;
     }

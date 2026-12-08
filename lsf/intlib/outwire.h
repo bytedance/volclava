@@ -41,8 +41,6 @@ enum job_wire_index {
     JOB_OUTPUT_MAX_MEM = 16,
     JOB_OUTPUT_AVG_MEM = 17,
     JOB_OUTPUT_HOST_SPEC = 18,
-    JOB_WIRE_RESERVED_19 = 19, /* Former usage timestamp field. */
-    JOB_OUTPUT_ARRAY_INFO = 20,
     JOB_WIRE_COUNT
 };
 

@@ -246,17 +246,19 @@ xdr_arrayElement(XDR *xdrs,
                  bool_t (*xdr_func)(), ...)
 {
     va_list ap;
-    int nextElementOffset, pos;
+    int nextElementOffset, pos = 0;
     char *cp;
 
-    pos = XDR_GETPOS(xdrs);
+    if (xdrs->x_op != XDR_FREE) {
+        pos = XDR_GETPOS(xdrs);
 
-    if (xdrs->x_op == XDR_ENCODE) {
-        if (!XDR_SETPOS(xdrs, pos + NET_INTSIZE_))
-            return FALSE;
-    } else {
-        if (!xdr_int(xdrs, &nextElementOffset))
-            return (FALSE);
+        if (xdrs->x_op == XDR_ENCODE) {
+            if (!XDR_SETPOS(xdrs, pos + NET_INTSIZE_))
+                return FALSE;
+        } else {
+            if (!xdr_int(xdrs, &nextElementOffset))
+                return (FALSE);
+        }
     }
 
     va_start(ap, xdr_func);
@@ -270,12 +272,14 @@ xdr_arrayElement(XDR *xdrs,
             return (FALSE);
     }
 
+    if (xdrs->x_op == XDR_FREE)
+        return TRUE;
+
     if (xdrs->x_op == XDR_ENCODE) {
         nextElementOffset = XDR_GETPOS(xdrs) - pos;
         if (!XDR_SETPOS(xdrs, pos) || !xdr_int(xdrs, &nextElementOffset))
             return FALSE;
     }
-
 
     return nextElementOffset >= NET_INTSIZE_ &&
            nextElementOffset <= INT_MAX - pos &&

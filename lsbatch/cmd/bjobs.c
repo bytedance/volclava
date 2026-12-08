@@ -529,6 +529,10 @@ do_options (int argc, char **argv, int *options, char **user, char **queue,
         }
     }
 
+    if (*format == O_FORMAT && (*options & JGRP_ARRAY_INFO)) {
+        fprintf(stderr, "bjobs: You cannot use the -o option together with the -A option.\n");
+        usage(argv[0]);
+    }
     if (noheader && longOption) {
         fprintf(stderr, "bjobs: -noheader cannot be used with -l or -UF.\n");
         usage(argv[0]);
