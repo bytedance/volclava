@@ -470,6 +470,9 @@ do_jobInfoReq(XDR *xdrs,
     if (!xdr_jobInfoReq(xdrs, &jobInfoReq, reqHdr)) {
         reply = LSBE_XDR;
         ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_jobInfoReq");
+    } else if (reqHdr->opCode == BATCH_OUTPUT &&
+               (jobInfoReq.options & JGRP_ARRAY_INFO)) {
+        reply = LSBE_BAD_ARG;
     } else if (jobInfoReq.host[0] != '\0'
                && getHGrpData(jobInfoReq.host) == NULL
                && !Gethostbyname_(jobInfoReq.host)
@@ -1254,16 +1257,6 @@ xdr_o_encode_host_spec(XDR *xdrs, struct job_output_source *src)
     return xdr_string(xdrs, &value, MAXHOSTNAMELEN);
 }
 
-static bool_t
-xdr_o_encode_array_info(XDR *xdrs, struct job_output_source *src)
-{
-    if (src->cached)
-        return xdr_o_arrayInfo(xdrs, &src->cached->jType, src->cached->counter);
-    return xdr_o_arrayInfo(xdrs, &src->live->nodeType,
-                            src->live->nodeType == JGRP_NODE_ARRAY
-                            ? ARRAY_DATA(src->live->jgrpNode)->counts : NULL);
-}
-
 static bool_t (*const xdr_o_jobEncoders[JOB_WIRE_COUNT])(XDR *, struct job_output_source *) = {
     [JOB_OUTPUT_USER] = xdr_o_encode_user,
     [JOB_OUTPUT_STAT] = xdr_o_encode_stat,
@@ -1284,7 +1277,6 @@ static bool_t (*const xdr_o_jobEncoders[JOB_WIRE_COUNT])(XDR *, struct job_outpu
     [JOB_OUTPUT_MAX_MEM] = xdr_o_encode_max_mem,
     [JOB_OUTPUT_AVG_MEM] = xdr_o_encode_avg_mem,
     [JOB_OUTPUT_HOST_SPEC] = xdr_o_encode_host_spec,
-    [JOB_OUTPUT_ARRAY_INFO] = xdr_o_encode_array_info,
 };
 
 static bool_t

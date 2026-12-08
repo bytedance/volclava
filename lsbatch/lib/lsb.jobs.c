@@ -210,9 +210,11 @@ lsb_openjobinfo_a_fmt(LS_LONG_INT jobId, char *jobName, char *userName,
     }
     jobInfoReq.jobId = jobId;
     if (schema) {
+        if (options & JGRP_ARRAY_INFO) {
+            lsberrno = LSBE_BAD_ARG;
+            return NULL;
+        }
         jobInfoReq.schema = *schema;
-        if (options & JGRP_ARRAY_INFO)
-            output_add(&jobInfoReq.schema, JOB_OUTPUT_ARRAY_INFO);
     }
 
     requestSize = (size_t)MSGSIZE + sizeof(struct output_schema);

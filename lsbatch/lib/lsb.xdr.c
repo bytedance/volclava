@@ -408,13 +408,6 @@ xdr_modifyReq (XDR *xdrs, struct  modifyReq *modifyReq, struct LSFHeader *hdr)
 
 }
 
-static bool_t
-xdr_o_jobSchema(XDR *xdrs, struct output_schema *schema)
-{
-    return xdr_o_schema(xdrs, schema, JOB_WIRE_COUNT) &&
-           !output_has(schema, JOB_WIRE_RESERVED_19);
-}
-
 bool_t
 xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
 {
@@ -429,8 +422,13 @@ xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
         return TRUE;
     }
 
-    if (xdrs->x_op == XDR_DECODE)
+    if (xdrs->x_op == XDR_DECODE) {
+        jobInfoReq->userName = NULL;
+        jobInfoReq->queue = NULL;
+        jobInfoReq->host = NULL;
+        jobInfoReq->jobName = NULL;
         jobInfoReq->schema.count = 0;
+    }
 
     if (!xdr_var_string(xdrs, &jobInfoReq->userName))
 	return (FALSE);
@@ -454,7 +452,7 @@ xdr_jobInfoReq (XDR *xdrs, struct jobInfoReq *jobInfoReq, struct LSFHeader *hdr)
 	jobId32To64(&jobInfoReq->jobId,jobArrId,jobArrElemId);
     }
     if (hasOutputFields) {
-        if (!xdr_o_jobSchema(xdrs, &jobInfoReq->schema))
+        if (!xdr_o_schema(xdrs, &jobInfoReq->schema, JOB_WIRE_COUNT))
             return (FALSE);
     }
 
@@ -1254,27 +1252,6 @@ xdr_o_hostSpec(XDR *xdrs, void *value)
     return xdr_string(xdrs, value, MAXHOSTNAMELEN);
 }
 
-bool_t
-xdr_o_arrayInfo(XDR *xdrs, int *type, int *counts)
-{
-    int i;
-    if (!xdr_int(xdrs, type))
-        return FALSE;
-    if (*type == JGRP_NODE_ARRAY) {
-        for (i = 0; i < NUM_JGRP_COUNTERS; i++)
-            if (!xdr_int(xdrs, &counts[i]))
-                return FALSE;
-    }
-    return TRUE;
-}
-
-static bool_t
-xdr_o_jobArrayInfo(XDR *xdrs, void *value)
-{
-    struct jobInfoEnt *job = value;
-    return xdr_o_arrayInfo(xdrs, &job->jType, job->counter);
-}
-
 static const struct xdr_o_field xdr_o_jobFields[JOB_WIRE_COUNT] = {
     [JOB_OUTPUT_USER] = {offsetof(struct jobInfoEnt, user), XDR_O_STRING},
     [JOB_OUTPUT_STAT] = {offsetof(struct jobInfoEnt, status), XDR_O_INT},
@@ -1295,7 +1272,6 @@ static const struct xdr_o_field xdr_o_jobFields[JOB_WIRE_COUNT] = {
     [JOB_OUTPUT_MAX_MEM] = {offsetof(struct jobInfoEnt, maxMem), XDR_O_INT},
     [JOB_OUTPUT_AVG_MEM] = {offsetof(struct jobInfoEnt, avgMem), XDR_O_INT},
     [JOB_OUTPUT_HOST_SPEC] = {offsetof(struct jobInfoEnt, submit.hostSpec), XDR_O_CUSTOM, xdr_o_hostSpec},
-    [JOB_OUTPUT_ARRAY_INFO] = {0, XDR_O_CUSTOM, xdr_o_jobArrayInfo},
 };
 
 bool_t
@@ -1323,7 +1299,7 @@ bool_t
 xdr_o_jobOutputHead(XDR *xdrs, struct jobOutputHead *head, struct LSFHeader *hdr)
 {
     return xdr_jobInfoHead(xdrs, head->info, hdr) &&
-           xdr_o_jobSchema(xdrs, &head->schema);
+           xdr_o_schema(xdrs, &head->schema, JOB_WIRE_COUNT);
 }
 
 bool_t
@@ -1607,6 +1583,13 @@ xdr_infoReq (XDR *xdrs, struct infoReq *infoReq,
         return (TRUE);
     }
 
+    if (xdrs->x_op == XDR_DECODE) {
+        infoReq->numNames = 0;
+        infoReq->names = NULL;
+        infoReq->resReq = NULL;
+        infoReq->schema.count = 0;
+    }
+
     if (!(xdr_int(xdrs, &(infoReq->options))))
         return (FALSE);
 
@@ -1621,7 +1604,6 @@ xdr_infoReq (XDR *xdrs, struct infoReq *infoReq,
         return FALSE;
 
     if (xdrs->x_op == XDR_DECODE) {
-        infoReq->schema.count = 0;
         if ((infoReq->names = calloc((size_t)infoReq->numNames + 2, sizeof(char *))) == NULL) {
             return(FALSE);
         }
