@@ -222,17 +222,16 @@ treeInsertChild(struct jgTreeNode *parent, struct jgTreeNode *child)
     if (!child)
         return(parent);
 
-    if (parent->child) {
-        parent->child = treeLinkSibling(parent->child, child);
-    } else
-        parent->child = child;
+    for (nPtr = child; nPtr->right; nPtr = nPtr->right)
+        nPtr->parent = parent;
+    nPtr->parent = parent;
 
-    nPtr=child;
-    do {
-        nPtr->parent=parent;
-        nPtr=nPtr->right;
-       }
-    while (nPtr != NULL);
+    /* insert at head of the child list to keep insertion O(1) */
+    nPtr->right = parent->child;
+    if (parent->child)
+        parent->child->left = nPtr;
+    child->left = NULL;
+    parent->child = child;
 
     if (child->nodeType == JGRP_NODE_JOB)
         updJgrpCountByJStatus(JOB_DATA(child), JOB_STAT_NULL,
@@ -244,22 +243,6 @@ treeInsertChild(struct jgTreeNode *parent, struct jgTreeNode *child)
     treeObserverInvoke((void *)child, TREE_EVENT_ADD);
     return(parent);
 }
-
-struct jgTreeNode *
-treeLinkSibling(struct jgTreeNode *sib1, struct jgTreeNode *sib2)
-{
-    struct jgTreeNode *nPtr;
-
-    if (!sib1)
-        return(sib2);
-    if (!sib2)
-        return(sib1);
-    for(nPtr=sib1; nPtr->right; nPtr=nPtr->right);
-    nPtr->right=sib2;
-    sib2->left=nPtr;
-    return(sib1);
-}
-
 
 void
 treeInsertLeft(struct jgTreeNode *node, struct jgTreeNode *subtree)
@@ -1220,8 +1203,11 @@ makeTreeNodeList(struct jgTreeNode *parent,
     if (!parent)
         return (LSBE_NO_ERROR);
 
+    /* head-insertion keeps the child chain newest-first; walk it from
+     * the tail backwards so jobs come out in submission order */
+    for (nPtr = parent->child; nPtr && nPtr->right; nPtr = nPtr->right);
 
-    for (nPtr = parent->child; nPtr; nPtr = nPtr->right){
+    for (; nPtr; nPtr = nPtr->left){
         if (strlen(jgrp->jobName) && !matchName(jgrp->jobName, nPtr->name))
             continue;
          switch (nPtr->nodeType) {

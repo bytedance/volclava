@@ -409,4 +409,47 @@ extern int getNonPrivilegedPorts();
 extern float convertUnitToMB(float value);
 extern float convertUnitFromMB(float valueMB);
 
+/* per-logic-block call-count / elapsed-time stats, all macro-based:
+ * init the table, time a block via TIMEVAL2, print via TIMEVAL_MSG */
+struct blockTiming {
+    char   *name;   /* block name shown in the log */
+    long    calls;  /* how many times the block ran */
+    double  ms;     /* accumulated time in milliseconds */
+};
+
+#define BLOCK_TIMING_INIT(tbl, n)                                     \
+    {                                                                 \
+        int btI_;                                                     \
+        for (btI_ = 0; btI_ < (n); btI_++) {                          \
+            (tbl)[btI_].calls = 0;                                    \
+            (tbl)[btI_].ms = 0.0;                                     \
+        }                                                             \
+    }
+
+/* run `call' and account its cost in tbl[idx] when `active' is true;
+ * TIMEVAL2 gates the actual timing on timinglevel */
+#define BLOCK_TIMING_INC(level, tbl, idx, condition, call)            \
+    {                                                                 \
+        if ((timinglevel > level) && (condition)) {                   \
+            double ms_;                                               \
+            TIMEVAL2(level, call, ms_);                               \
+            (tbl)[idx].calls++;                                       \
+            (tbl)[idx].ms += ms_;                                     \
+        } else {                                                      \
+            call;                                                     \
+        }                                                             \
+    }
+
+#define BLOCK_TIMING_LOG(level, tbl, n, msg)                              \
+    {                                                                     \
+        if (timinglevel > level) {                                        \
+            int btI_;                                                     \
+            for (btI_ = 0; btI_ < (n); btI_++) {                          \
+                if ((tbl)[btI_].calls > 0)                                \
+                    TIMEVAL_MSG(level, (tbl)[btI_].name, (tbl)[btI_].ms,  \
+                            (int)(tbl)[btI_].calls, msg);                 \
+            }                                                             \
+        }                                                                 \
+    }
+
 #endif

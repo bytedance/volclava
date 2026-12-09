@@ -238,6 +238,80 @@ struct hostCtrlEvent {
 
 static hTab    hostCtrlEvents;
 
+/* per-type replay stats, enabled when LSB_TIME_MBD >= 1 */
+#define RTYPE_NEWJOB         0
+#define RTYPE_STARTJOB       1
+#define RTYPE_NEWSTAT        2
+#define RTYPE_EXECUTEJOB     3
+#define RTYPE_STARTJOBACCEPT 4
+#define RTYPE_LOADINDEX      5
+#define RTYPE_SWITCHJOB      6
+#define RTYPE_MOVEJOB        7
+#define RTYPE_QC             8
+#define RTYPE_HOSTCONTROL    9
+#define RTYPE_UNFULFILL      10
+#define RTYPE_MBDSTART       11
+#define RTYPE_MBDDIE         12
+#define RTYPE_CHKPNT         13
+#define RTYPE_MIG            14
+#define RTYPE_MODIFYJOB      15
+#define RTYPE_MODIFYJOB2     16
+#define RTYPE_JOBATTRSET     17
+#define RTYPE_SIGNALJOB      18
+#define RTYPE_JOBMSG         19
+#define RTYPE_JOBMSGACK      20
+#define RTYPE_JOBSIGACT      21
+#define RTYPE_JOBREQUEUE     22
+#define RTYPE_CLEANJOB       23
+#define RTYPE_JOBFORCE       24
+#define RTYPE_LOGSWITCH      25
+#define RTYPE_N              26
+
+static struct blockTiming replayTimeTbl[RTYPE_N] = {
+    {"init_log/replay_newjob", 0, 0.0},
+    {"init_log/replay_startjob", 0, 0.0},
+    {"init_log/replay_newstat", 0, 0.0},
+    {"init_log/replay_executejob", 0, 0.0},
+    {"init_log/replay_startjobaccept", 0, 0.0},
+    {"init_log/replay_loadIndex", 0, 0.0},
+    {"init_log/replay_switchjob", 0, 0.0},
+    {"init_log/replay_movejob", 0, 0.0},
+    {"init_log/replay_qc", 0, 0.0},
+    {"init_log/replay_hostcontrol", 0, 0.0},
+    {"init_log/replay_unfulfill", 0, 0.0},
+    {"init_log/replay_mbdStart", 0, 0.0},
+    {"init_log/replay_mbdDie", 0, 0.0},
+    {"init_log/replay_chkpnt", 0, 0.0},
+    {"init_log/replay_mig", 0, 0.0},
+    {"init_log/replay_modifyjob", 0, 0.0},
+    {"init_log/replay_modifyjob2", 0, 0.0},
+    {"init_log/replay_jobattrset", 0, 0.0},
+    {"init_log/replay_signaljob", 0, 0.0},
+    {"init_log/replay_jobmsg", 0, 0.0},
+    {"init_log/replay_jobmsgack", 0, 0.0},
+    {"init_log/replay_jobsigact", 0, 0.0},
+    {"init_log/replay_jobrequeue", 0, 0.0},
+    {"init_log/replay_cleanjob", 0, 0.0},
+    {"init_log/replay_jobforce", 0, 0.0},
+    {"init_log/replay_logSwitch", 0, 0.0},
+};
+
+/* post-replay accounting block stats (updQaccount etc.), enabled
+ * when LSB_TIME_MBD >= 2 */
+#define ATYPE_UPDQACCOUNT    0
+#define ATYPE_UPDUSERDATA    1
+#define ATYPE_UPDCOUNTERS    2
+#define ATYPE_UPDRLACCT4JOB  3
+#define ATYPE_N              4
+
+static struct blockTiming acctTimeTbl[ATYPE_N] = {
+    {"init_log/updQaccount", 0, 0.0},
+    {"init_log/updUserData", 0, 0.0},
+    {"init_log/updCounters", 0, 0.0},
+    {"init_log/updRLAccount4Job", 0, 0.0},
+};
+
+
 static void    initHostCtrlTable(void);
 static void    destroyHostCtrlTable(void);
 static void    destroyHostCtrlEvent(void *);
@@ -281,6 +355,9 @@ init_log(void)
     char           infoDir[MAXPATHLEN];
     struct stat    sbuf;
     struct stat ebuf;
+    double evtMs, rpyMs;
+    double evtTotal, rpyTotal;
+    int  replayOK = FALSE;
 
     mSchedStage = M_STAGE_REPLAY;
 
@@ -376,6 +453,12 @@ init_log(void)
 
     chuser(batchId);
 
+    /* TIMEVAL_ZERO macro is broken (references undeclared `val'),
+     * zero the accumulators directly */
+    evtTotal = 0.0;
+    rpyTotal = 0.0;
+    BLOCK_TIMING_INIT(replayTimeTbl, RTYPE_N);
+    BLOCK_TIMING_INIT(acctTimeTbl, ATYPE_N);
     if (log_fp != NULL) {
 
         if (lsberrno == LSBE_EOF)
@@ -383,7 +466,9 @@ init_log(void)
 
 
         while (lsberrno != LSBE_EOF) {
-            if ((logPtr = lsb_geteventrec(log_fp, &lineNum)) == NULL) {
+            TIMEVAL2(0, logPtr = lsb_geteventrec(log_fp, &lineNum), evtMs);
+            TIMEVAL_INC(0, evtTotal, evtMs);
+            if (logPtr == NULL) {
 
                 if (lsberrno != LSBE_EOF) {
                     ls_syslog(LOG_ERR, "\
@@ -406,7 +491,9 @@ init_log(void)
             }
 
             eventTime = logPtr->eventTime;
-            if (!replay_event(elogFname, lineNum) && first) {
+            TIMEVAL2(0, replayOK = replay_event(elogFname, lineNum), rpyMs);
+            TIMEVAL_INC(0, rpyTotal, rpyMs);
+            if (!replayOK && first) {
                 ls_syslog(LOG_ERR, "\
 %s: File %s at line %d: First replay_event() failed; line ignored",
                           fname,
@@ -419,8 +506,11 @@ init_log(void)
         if (log_fp)
             FCLOSEUP(&log_fp);
 
-        /* events of a round whose recovery failed above, see there */
-        switchLogReplayDelta();
+        TIMEVAL_MSG(0, "init_log/lsb_geteventrec()", evtTotal, lineNum, "lines");
+        TIMEVAL_MSG(0, "init_log/replay_event()", rpyTotal, lineNum, "lines");
+        BLOCK_TIMING_LOG(1, replayTimeTbl, RTYPE_N, "times");
+
+        TIMEIT(0, switchLogReplayDelta(), "init_log/switchLogReplayDelta()"); 
 
         for (list = SJL; list <= PJL; list++) {
 
@@ -439,14 +529,17 @@ init_log(void)
 
                 jp->jStatus = JOB_STAT_PEND;
 
-                updQaccount (jp, num, num, 0, 0, 0, 0);
-                updUserData (jp, num, num, 0, 0, 0, 0);
+                BLOCK_TIMING_INC(0, acctTimeTbl, ATYPE_UPDQACCOUNT, 1,
+                                 updQaccount (jp, num, num, 0, 0, 0, 0));
+                BLOCK_TIMING_INC(0, acctTimeTbl, ATYPE_UPDUSERDATA, 1,
+                                 updUserData (jp, num, num, 0, 0, 0, 0));
 
                 jp->jStatus = svJStatus;
                 if (jp->jStatus & JOB_STAT_PEND)
                     continue;
 
-                updCounters (jp, JOB_STAT_PEND, !LOG_IT);
+                BLOCK_TIMING_INC(0, acctTimeTbl, ATYPE_UPDCOUNTERS, 1,
+                                 updCounters (jp, JOB_STAT_PEND, !LOG_IT));
 
                 if ((jp->shared->jobBill.options & SUB_EXCLUSIVE)
                     && IS_START (jp->jStatus)) {
@@ -457,7 +550,8 @@ init_log(void)
                 if (IS_START(jp->jStatus)) {
                     proxyUSJLAddEntry(jp);
                     proxyHSJLAddEntry(jp);
-                    updRLAccount4Job(jp, NULL);
+                    BLOCK_TIMING_INC(0, acctTimeTbl, ATYPE_UPDRLACCT4JOB, 1,
+                                     updRLAccount4Job(jp, NULL));
                     updHostLeftRusageMem(jp, -1);
                 }
             }
@@ -472,6 +566,8 @@ init_log(void)
                 nextJobId = 1;
         }
     }
+
+    BLOCK_TIMING_LOG(0, acctTimeTbl, ATYPE_N, "times");
 
     TIMEIT(0, recoverShareAccts(), "init_log/rscoverShareAccts()");
 
@@ -505,62 +601,117 @@ static int
 replay_event(char *filename, int lineNum)
 {
     static char fname[] = "replay_event()";
+    int ret;
 
     switch (logPtr->type) {
         case EVENT_JOB_NEW:
-            return (replay_newjob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_NEWJOB, 1,
+                             ret = replay_newjob(filename, lineNum));
+            return ret;
         case EVENT_PRE_EXEC_START:
-            return (replay_startjob(filename, lineNum, TRUE));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_STARTJOB, 1,
+                             ret = replay_startjob(filename, lineNum, TRUE));
+            return ret;
         case EVENT_JOB_START:
-            return (replay_startjob(filename, lineNum, FALSE));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_STARTJOB, 1,
+                             ret = replay_startjob(filename, lineNum, FALSE));
+            return ret;
         case EVENT_JOB_STATUS:
-            return (replay_newstat(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_NEWSTAT, 1,
+                             ret = replay_newstat(filename, lineNum));
+            return ret;
         case EVENT_JOB_SWITCH:
-            return (replay_switchjob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_SWITCHJOB, 1,
+                             ret = replay_switchjob(filename, lineNum));
+            return ret;
         case EVENT_JOB_MOVE:
-            return (replay_movejob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MOVEJOB, 1,
+                             ret = replay_movejob(filename, lineNum));
+            return ret;
         case EVENT_QUEUE_CTRL:
-            return (replay_qc(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_QC, 1,
+                             ret = replay_qc(filename, lineNum));
+            return ret;
         case EVENT_HOST_CTRL:
-            return (replay_hostcontrol(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_HOSTCONTROL, 1,
+                             ret = replay_hostcontrol(filename, lineNum));
+            return ret;
         case EVENT_MBD_UNFULFILL:
-            return (replay_unfulfill(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_UNFULFILL, 1,
+                             ret = replay_unfulfill(filename, lineNum));
+            return ret;
         case EVENT_MBD_START:
-            return (replay_mbdStart(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MBDSTART, 1,
+                             ret = replay_mbdStart(filename, lineNum));
+            return ret;
         case EVENT_MBD_DIE:
-            return (replay_mbdDie(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MBDDIE, 1,
+                             ret = replay_mbdDie(filename, lineNum));
+            return ret;
         case EVENT_LOAD_INDEX:
-            return (replay_loadIndex(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_LOADINDEX, 1,
+                             ret = replay_loadIndex(filename, lineNum));
+            return ret;
         case EVENT_CHKPNT:
-            return (replay_chkpnt(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_CHKPNT, 1,
+                             ret = replay_chkpnt(filename, lineNum));
+            return ret;
         case EVENT_MIG:
-            return (replay_mig(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MIG, 1,
+                             ret = replay_mig(filename, lineNum));
+            return ret;
         case EVENT_JOB_MODIFY:
-            return (replay_modifyjob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MODIFYJOB, 1,
+                             ret = replay_modifyjob(filename, lineNum));
+            return ret;
         case EVENT_JOB_MODIFY2:
-            return (replay_modifyjob2(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_MODIFYJOB2, 1,
+                             ret = replay_modifyjob2(filename, lineNum));
+            return ret;
         case EVENT_JOB_ATTR_SET:
-            return (replay_jobattrset(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBATTRSET, 1,
+                             ret = replay_jobattrset(filename, lineNum));
+            return ret;
         case EVENT_JOB_SIGNAL:
-            return (replay_signaljob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_SIGNALJOB, 1,
+                             ret = replay_signaljob(filename, lineNum));
+            return ret;
         case EVENT_JOB_EXECUTE:
-            return (replay_executejob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_EXECUTEJOB, 1,
+                             ret = replay_executejob(filename, lineNum));
+            return ret;
         case EVENT_JOB_START_ACCEPT:
-            return (replay_startjobaccept(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_STARTJOBACCEPT, 1,
+                             ret = replay_startjobaccept(filename, lineNum));
+            return ret;
         case EVENT_JOB_MSG:
-            return (replay_jobmsg(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBMSG, 1,
+                             ret = replay_jobmsg(filename, lineNum));
+            return ret;
         case EVENT_JOB_MSG_ACK:
-            return (replay_jobmsgack(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBMSGACK, 1,
+                             ret = replay_jobmsgack(filename, lineNum));
+            return ret;
         case EVENT_JOB_SIGACT:
-            return (replay_jobsigact(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBSIGACT, 1,
+                             ret = replay_jobsigact(filename, lineNum));
+            return ret;
         case EVENT_JOB_REQUEUE:
-            return (replay_jobrequeue(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBREQUEUE, 1,
+                             ret = replay_jobrequeue(filename, lineNum));
+            return ret;
         case EVENT_JOB_CLEAN:
-            return (replay_cleanjob(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_CLEANJOB, 1,
+                             ret = replay_cleanjob(filename, lineNum));
+            return ret;
         case EVENT_JOB_FORCE:
-            return (replay_jobforce(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_JOBFORCE, 1,
+                             ret = replay_jobforce(filename, lineNum));
+            return ret;
         case EVENT_LOG_SWITCH:
-            return (replay_logSwitch(filename, lineNum));
+            BLOCK_TIMING_INC(1, replayTimeTbl, RTYPE_LOGSWITCH, 1,
+                             ret = replay_logSwitch(filename, lineNum));
+            return ret;
         default:
             ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 6708,
                                              "%s: File %s at line %d: Invalid event_type <%c>"), /* catgets 6708 */
@@ -582,11 +733,10 @@ replay_newjob(char *filename, int lineNum)
     int              maxJLimit = 0;
 
     job = replay_jobdata(filename, lineNum, fname);
-
     if ((job->shared->jobBill.options & SUB_RESTART) ||
         (idxList = parseJobArrayIndex(job->shared->jobBill.jobName,
-                                      &error,
-                                      &maxJLimit)) == NULL) {
+                                    &error,
+                                    &maxJLimit)) == NULL) {
         handleNewJob(job, JOB_REPLAY, logPtr->eventTime);
     } else {
         handleNewJobArray(job, idxList, maxJLimit);
