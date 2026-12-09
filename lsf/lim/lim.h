@@ -182,7 +182,6 @@ struct clusterNode {
 struct clientNode {
     char   inprogress;
     enum   limReqCode limReqCode;
-    int    clientMasks;
     int    chanfd;
     struct hostNode *fromHost;
     struct sockaddr_in from;

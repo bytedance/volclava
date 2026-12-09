@@ -250,6 +250,10 @@ extern char *chDisplay_(char *);
 extern void initLSFHeader_(struct LSFHeader *);
 extern struct group *mygetgrnam( const char *name);
 extern void *myrealloc(void *ptr, size_t size);
+struct output_schema;
+struct hostInfo *ls_gethostinfo_fmt(char *, int *, char **, int, int,
+    const struct output_schema *);
+
 extern char *getNextToken(char **sp);
 extern int getValPair(char **resReq, int *val1, int *val2);
 extern char *my_getopt (int nargc, char **nargv, char *ostr, char **errMsg);

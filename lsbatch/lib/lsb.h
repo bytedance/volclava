@@ -48,6 +48,13 @@
 #define MAX(x,y)        ((x) > (y) ? (x) : (y))
 #endif 
 
+struct queryOutputReplies {
+    struct hostDataReply hosts;
+    struct queueInfoReply queues;
+};
+
+struct queryOutputReplies *getQueryOutputReplies(void);
+
 #define DEF_COMMITTED_RUN_TIME_FACTOR 0.0
 
 extern struct config_param lsbParams[];
@@ -97,6 +104,14 @@ extern int Q2Str(char *, char *);
 extern int authTicketTokens_(struct lsfAuth *, char *);
     
 extern char *getNextValue0(char **line, char, char);
+struct output_schema;
+struct jobInfoHead *lsb_openjobinfo_a_fmt(LS_LONG_INT, char *, char *,
+    char *, char *, int, const struct output_schema *);
+struct hostInfoEnt *lsb_hostinfo_ex_fmt(char **, int *, char *, int,
+    const struct output_schema *);
+struct queueInfoEnt *lsb_queueinfo_fmt(char **, int *, char *, char *, int,
+    const struct output_schema *);
+
 extern int readNextPacket(char **, int, struct LSFHeader *, int);
 extern void closeSession(int);
 extern void upperStr(char *, char *);
@@ -118,7 +133,6 @@ extern int runBatchEsub(struct lenData *, struct submit *, int);
 
 extern int packAllJobFiles(struct lenData *jf_array, int job_count, 
                             struct lenData *packed);
-
 #define TRAVERSE_FS_SIZE 1    
 #define TRAVERSE_FS_SACCTXDR 2
 extern int traverseSATree(struct shareAcctInfoEnt *, int, int (*)(), ...);

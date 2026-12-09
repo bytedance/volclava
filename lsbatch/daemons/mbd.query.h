@@ -132,7 +132,7 @@ extern int            selectQmbdShmSyncJobs(struct jobInfoReq *,
                                             struct jobMetaData ***, int *);
 extern int            selectQmbdShmSyncJgrps(struct jobInfoReq *,
                                              struct jobMetaData ***, int *);
-extern int            chanWriteQmbdShmJobXdr(int, struct jobMetaData *);
+extern int            chanWriteQmbdShmJobXdr(int, struct jobMetaData *, int);
 /*---------------- shared-memory job synchronization end -------------------*/
 
 /*------------------ socket job synchronization start ----------------------*/
@@ -155,7 +155,12 @@ extern int            qmbdSocketSyncSubmitJob(struct submitReq *, struct jData *
 extern int            selectQmbdSocketSyncJobs(struct jobInfoReq *,
                                                struct jData ***, int *);
 extern int            selectQmbdSocketSyncJgrps(struct jobInfoReq *,
-                                                struct nodeList **, int *);
+                                                struct jData ***, int *);
 /*------------------- socket job synchronization end -----------------------*/
+
+extern int packJobInfo(struct jData *, int, char **, int, int, int);
+extern int chanWriteQmbdShmJobOutput(int, struct jobMetaData *, int, const struct output_schema *);
+extern int sendJobOutputError(int, int);
+extern int transcodeJobOutput(char *, int, int, char **, const struct output_schema *);
 
 #endif

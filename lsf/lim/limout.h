@@ -20,6 +20,8 @@
 #ifndef LIMOUT_H
 #define LIMOUT_H
 
+#include "../intlib/outwire.h"
+
 #include "../lib/lib.hdr.h"
 
 enum ofWhat {OF_ANY, OF_HOSTS, OF_TYPE};
@@ -34,6 +36,7 @@ struct decisionReq {
     char      resReq[MAXLINELEN];
     int       numPrefs;
     char      **preferredHosts;
+    struct output_schema schema;
 };
 
 struct placeReply {
@@ -46,6 +49,10 @@ struct jobXfer {
     char resReq[MAXLINELEN];
     struct placeInfo *placeInfo;
 };
+
+/* Keep the probe recognizable to mask-protocol peers during negotiation. */
+#define LIM_OUTPUT_PROBE 0x4f31
+#define LIM_OUTPUT_CAPABILITY 0x4f32 /* 'O','2', fits unsigned short replyHdr.reserved */
 
 enum limReqCode {
     LIM_PLACEMENT     = 1,
@@ -65,6 +72,7 @@ enum limReqCode {
     LIM_RM_HOST       = 15,
     LIM_GET_MASTINFO2 = 16,
     LIM_SHOWCONF      = 17,
+    LIM_HOST_OUTPUT   = 19, /* 18 used the mask-based format. */
 
 #define FIRST_LIM_PRIV	LIM_REBOOT
     LIM_REBOOT        = 50,
@@ -111,7 +119,8 @@ enum limReplyCode {
     LIME_BAD_RESOURCE     = 23,
     LIME_NO_RESOURCE      = 24,
     LIME_KWN_MIGRANT      = 25,
-    LIME_UNKWN_BATCH_RNAME      = 26
+    LIME_UNKWN_BATCH_RNAME      = 26,
+    LIME_REPLY_TOO_LARGE  = 27
 };
 
 struct loadReply {
@@ -156,6 +165,7 @@ struct shortLsInfo {
 };
 
 struct hostInfoReply {
+    struct output_schema schema;
     int    nHost;
     int    nIndex;
     struct shortLsInfo *shortLsInfo;

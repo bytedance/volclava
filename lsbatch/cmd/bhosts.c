@@ -20,9 +20,16 @@
  */
 
 #include "cmd.h"
+#include "../lib/lsb.h"
+#include "../../lsf/intlib/outputopts.h"
 
 #include <netdb.h>
+#include <math.h>
 #include "../../lsf/intlib/intlibout.h"
+#include "../../lsf/intlib/outfields.h"
+
+static int jsonflag = 0;
+static int noheader = FALSE;
 
 #define HOST_NAME_LENGTH    18
 #define HOST_STATUS_LENGTH  14
@@ -37,9 +44,6 @@
 #define HOST_CPUF_LENGTH    6
 
 extern int _lsb_recvtimeout;
-
-#define ALL_HOSTS "ALLHOSTS"
-
 
 extern int lsbSharedResConfigured_;
 
@@ -86,11 +90,14 @@ struct lsInfo *lsInfoPtr = NULL;
 static int makeFields(struct hostInfoEnt *, char *loadval[], char **, int);
 static char *formatHeader(char **, int, int);
 static char * stripSpaces(char *field);
-static float getLoad(char *, float *, int *);
+static float getLoad(char *, float *, int, int *);
 static char ** formLINamesList ( struct lsInfo *);
+static void initLoadFormats(struct lsInfo *);
+static void formatLoadValue(int, float, int, char *, size_t);
 
 static void prtHostsLong (int, struct hostInfoEnt *);
 static void prtHostsShort(int, struct hostInfoEnt *);
+static void prtHostsO(int, struct hostInfoEnt *, const struct fmt_request *);
 static void prtLoad(struct hostInfoEnt *, struct lsInfo *);
 static void sort_host (int, struct hostInfoEnt *);
 static int repeatHost (int, struct hostInfoEnt *);
@@ -116,20 +123,25 @@ void
 usage (char *cmd)
 {
     fprintf(stderr, I18N_Usage);
-    fprintf(stderr, ":\n%s [-h] [-V] [-R res_req] [-w | -l] [host_name ... | cluster_name]\n", cmd);
+    fprintf(stderr, ":\n%s [-h] [-V] [-R res_req]"
+            " [-w | -l | -o output_format [-json]] [-noheader]"
+            " [host_name ... | cluster_name]\n", cmd);
     fprintf(stderr, I18N_or );
-    fprintf(stderr, "\n%s [-h] [-V] -s [ resource_name ] \n", cmd);
+    fprintf(stderr, "\n%s [-h] [-V] -s [-noheader] [ resource_name ] \n", cmd);
     exit(-1);
 }
 
 int
 main(int argc, char **argv)
 {
-    int i, cc, local = FALSE;
+    int cc, local = FALSE;
     struct hostInfoEnt *hInfo;
-    char **hosts=NULL, **hostPoint, *resReq = NULL;
-    char lflag = FALSE, sOption = FALSE, otherOption = FALSE;
+    char **hosts=NULL, **hostPoint, *resReq = NULL, *fieldName = NULL;
+    char lflag = FALSE, sOption = FALSE, otherOption = FALSE, oflag = FALSE;
     int numHosts;
+    struct fmt_request formatRequest = {0};
+    char fmtErrbuf[MAXLINELEN];
+    const struct output_schema *schema = NULL;
 
     _lsb_recvtimeout = 30;
     _i18n_init ( I18N_CAT_MIN );
@@ -140,64 +152,80 @@ main(int argc, char **argv)
 	exit(-1);
     }
 
-    for  (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-h") == 0) {
-            usage(argv[0]);
-            _i18n_end ( ls_catd );
-            exit (0);
-        } else if (strcmp(argv[i], "-V") == 0) {
-            fputs(_LS_VERSION_, stdout);
-            _i18n_end ( ls_catd );
-            exit(0);
-        } else if (strcmp(argv[i], "-s") == 0) {
-            if (otherOption == TRUE) {
-                usage(argv[0]);
-                _i18n_end ( ls_catd );
-                exit(-1);
-            }
-            sOption = TRUE;
-            optind = i + 1;
-        } else if (strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "-l") == 0
-                   || strcmp(argv[i], "-w") == 0) {
-            otherOption = TRUE;
-            if (sOption == TRUE) {
-                usage(argv[0]);
-                _i18n_end ( ls_catd );
-                exit(-1);
-            }
-        }
-    }
-
-    if (sOption) {
-        displayShareRes(argc, argv, optind);
-        return (0);
-    }
-    while ((cc = getopt(argc, argv, "lwR:")) != EOF) {
+    while ((cc = getopt_output(argc, argv, "hVslwR:o:")) != EOF) {
         switch (cc) {
-	case 'l':
-	    lflag = TRUE;
-            if (wflag)
+            case OPT_NOHEADER:
+                noheader = TRUE;
+                continue;
+            case 'h':
                 usage(argv[0]);
-	    break;
-	case 'w':
-	    wflag = TRUE;
-            if (lflag)
+                exit(0);
+            case 'V':
+                fputs(_LS_VERSION_, stdout);
+                exit(0);
+            case 's':
+                sOption = TRUE;
+                continue;
+            case OPT_JSON:
+                jsonflag = 1;
+                break;
+            case 'l':
+                lflag = TRUE;
+                if (wflag || oflag)
+                    usage(argv[0]);
+                break;
+            case 'w':
+                wflag = TRUE;
+                if (lflag || oflag)
+                    usage(argv[0]);
+                break;
+            case 'R':
+                resReq = optarg;
+                break;
+            case 'o':
+                if (oflag || lflag || wflag || *optarg == '\0')
+                    usage(argv[0]);
+                oflag = TRUE;
+                fieldName = optarg;
+                break;
+            default:
                 usage(argv[0]);
-	    break;
-	case 'R':
-	    resReq = optarg;
-	    break;
-        default:
-            usage(argv[0]);
         }
+        otherOption = TRUE;
+    }
+    if (sOption) {
+        if (otherOption)
+            usage(argv[0]);
+        displayShareRes(argc, argv, optind);
+        return 0;
+    }
+    if (jsonflag && !oflag) {
+        fprintf(stderr, "bhosts: -json requires -o.\n");
+        exit(-1);
+    }
+    if (oflag) {
+        if (fmt_output_parse(fieldName, output_host_fields, OUTPUT_HOST_FIELDS_COUNT,
+                             &formatRequest, fmtErrbuf, sizeof(fmtErrbuf)) < 0) {
+            fprintf(stderr, "%s\n", fmtErrbuf);
+            exit(-1);
+        }
+        schema = &formatRequest.schema;
     }
     numHosts = getNames (argc, argv, optind, &hosts, &local, "host");
     if ((local && numHosts == 1) || !numHosts)
         hostPoint = NULL;
     else
         hostPoint = hosts;
-    TIMEIT(0, (hInfo = lsb_hostinfo_ex(hostPoint, &numHosts, resReq, 0)), "lsb_hostinfo");
+    TIMEIT(0, (hInfo = lsb_hostinfo_ex_fmt(hostPoint, &numHosts, resReq, 0,
+                                              schema)),
+           "lsb_hostinfo_ex_fmt");
     if (!hInfo) {
+        if (oflag && lsberrno == LSBE_PROTOCOL) {
+            fprintf(stderr, "Server version does not support custom output.\n");
+            exit(-1);
+        }
+        if (oflag)
+            fmt_output_free(&formatRequest);
         if (lsberrno == LSBE_BAD_HOST && hostPoint)
             lsb_perror (hosts[numHosts]);
         else
@@ -205,17 +233,229 @@ main(int argc, char **argv)
         exit (-1);
     }
 
-    if (numHosts > 1 && resReq == NULL)
+    if (!oflag && numHosts > 1 && resReq == NULL)
 	sort_host (numHosts, hInfo);
 
-    if ( lflag )
+    if (oflag)
+        prtHostsO(numHosts, hInfo, &formatRequest);
+    else if ( lflag )
         prtHostsLong(numHosts, hInfo);
     else
         prtHostsShort(numHosts, hInfo);
 
+    if (oflag)
+        fmt_output_free(&formatRequest);
     _i18n_end ( ls_catd );
     exit(0);
 
+}
+
+static char *
+getHostStatusString(struct hostInfoEnt *host)
+{
+    char *status = I18N_ok;
+
+    if (host->hStatus & HOST_STAT_UNAVAIL)
+        status = I18N_unavail;
+    else if (host->hStatus & HOST_STAT_UNREACH)
+        status = (_i18n_msg_get(ls_catd, NL_SETN, 1626, "unreach"));
+    else if (host->hStatus & (HOST_STAT_BUSY
+                              | HOST_STAT_WIND
+                              | HOST_STAT_DISABLED
+                              | HOST_STAT_EXCLUSIVE
+                              | HOST_STAT_LOCKED
+                              | HOST_STAT_LOCKED_MASTER
+                              | HOST_STAT_FULL
+                              | HOST_STAT_NO_LIM))
+        getCloseString(host->hStatus, &status);
+
+    return status;
+}
+
+static void
+formatHostLimit(int value, char *buf, size_t buflen)
+{
+    if (value >= 0 && value < INFINIT_INT)
+        snprintf(buf, buflen, "%d", value);
+    else
+        snprintf(buf, buflen, "-");
+}
+
+static const char *
+formatHostMem(struct hostInfoEnt *host, enum host_ui_index field,
+              char *buf, size_t buflen)
+{
+    char *memIndex = "mem";
+    float available, real, value;
+    int index, busy = FALSE;
+
+    available = getLoad(memIndex, host->load, host->nIdx, &index);
+    if (index < 0 || !isfinite(available) ||
+        available < 0 || available >= INFINIT_LOAD)
+        return "-";
+
+    value = available;
+    if (field != HOST_UI_AVAILABLE_MEM) {
+        if (!host->realLoad)
+            return "-";
+        real = host->realLoad[index];
+        if (!isfinite(real) || real < 0 || real >= INFINIT_LOAD)
+            return "-";
+        value = fabsf(available - real);
+        if (field == HOST_UI_TOTAL_MEM)
+            value += available;
+    } else if (host->hStatus & HOST_STAT_BUSY) {
+        busy = (host->busySched && LSB_ISBUSYON(host->busySched, index)) ||
+               (host->busyStop && LSB_ISBUSYON(host->busyStop, index));
+    }
+
+    formatLoadValue(nameToFmt(memIndex), value, busy, buf, buflen);
+    return buf;
+}
+
+static const char *
+host_host_name(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return host->host && host->host[0] ? host->host : "-";
+}
+
+static const char *
+host_status(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return getHostStatusString(host);
+}
+
+static const char *
+host_jl_u(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    formatHostLimit(host->userJobLimit, buf, buflen);
+    return buf;
+}
+
+static const char *
+host_max(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    formatHostLimit(host->maxJobs, buf, buflen);
+    return buf;
+}
+
+static const char *
+host_njobs(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", host->numJobs);
+    return buf;
+}
+
+static const char *
+host_run(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", host->numRUN);
+    return buf;
+}
+
+static const char *
+host_ssusp(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", host->numSSUSP);
+    return buf;
+}
+
+static const char *
+host_ususp(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", host->numUSUSP);
+    return buf;
+}
+
+static const char *
+host_rsv(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%d", host->numRESERVE);
+    return buf;
+}
+
+static const char *
+host_dispatch_window(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return host->windows && host->windows[0] ? host->windows : "-";
+}
+
+static const char *
+host_available_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return formatHostMem(host, HOST_UI_AVAILABLE_MEM, buf, buflen);
+}
+
+static const char *
+host_reserved_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return formatHostMem(host, HOST_UI_RESERVED_MEM, buf, buflen);
+}
+
+static const char *
+host_total_mem(struct hostInfoEnt *host, char *buf, size_t buflen)
+{
+    return formatHostMem(host, HOST_UI_TOTAL_MEM, buf, buflen);
+}
+
+static const char *(*const host_getters[OUTPUT_HOST_FIELDS_COUNT])(struct hostInfoEnt *host, char *buf, size_t buflen) = {
+    [HOST_UI_HOST_NAME] = host_host_name,
+    [HOST_UI_STATUS] = host_status,
+    [HOST_UI_JL_U] = host_jl_u,
+    [HOST_UI_MAX] = host_max,
+    [HOST_UI_NJOBS] = host_njobs,
+    [HOST_UI_RUN] = host_run,
+    [HOST_UI_SSUSP] = host_ssusp,
+    [HOST_UI_USUSP] = host_ususp,
+    [HOST_UI_RSV] = host_rsv,
+    [HOST_UI_DISPATCH_WINDOW] = host_dispatch_window,
+    [HOST_UI_AVAILABLE_MEM] = host_available_mem,
+    [HOST_UI_RESERVED_MEM] = host_reserved_mem,
+    [HOST_UI_TOTAL_MEM] = host_total_mem,
+};
+
+static void
+prtHostsO(int numReply, struct hostInfoEnt *hInfo,
+          const struct fmt_request *request)
+{
+    cJSON *records = jsonflag ? cJSON_CreateArray() : NULL;
+    cJSON *jsonRecord = NULL;
+    char value[MAXLINELEN];
+    int i, j;
+
+    if (output_has(&request->schema, HOST_OUTPUT_LOAD)) {
+        lsInfoPtr = ls_info();
+        if (lsInfoPtr)
+            initLoadFormats(lsInfoPtr);
+        else
+            ls_perror("bhosts: load index information");
+    }
+
+    if (jsonflag && !records) exit(-1);
+    if (!jsonflag && !noheader)
+        fmt_output_print_header(stdout, request);
+    for (i = 0; i < numReply; i++) {
+        if (jsonflag) {
+            jsonRecord = cJSON_CreateObject();
+            if (!jsonRecord) { cJSON_Delete(records); exit(-1); }
+            cJSON_AddItemToArray(records, jsonRecord);
+        }
+        for (j = 0; j < request->num_columns; j++) {
+            const char *fieldValue;
+
+            fieldValue = host_getters[request->columns[j].ui_index](&hInfo[i], value, sizeof(value));
+            if (jsonflag) {
+                if (fmt_json_value(jsonRecord, request, j, fieldValue) < 0) {
+                    cJSON_Delete(records);
+                    exit(-1);
+                }
+            } else fmt_output_print_value(stdout, request, j, fieldValue);
+        }
+        if (!jsonflag) fmt_output_print_eol(stdout);
+    }
+
+    if (jsonflag && fmt_json_print(stdout, "bhosts", "HOSTS", records) < 0)
+        exit(-1);
 }
 
 static void
@@ -385,25 +625,26 @@ prtHostsShort (int numReply, struct hostInfoEnt  *hInfo)
 
     for (i = 0; i < numReply; i++) {
         hPtr = &(hInfo[i]);
-        if ( first ) {
+        if (first && !noheader) {
             first = FALSE;
             prtWord(HOST_NAME_LENGTH,
 		_i18n_msg_get(ls_catd, NL_SETN, 1618, "HOST_NAME"), 0); /* catgets  1618  */
-	    if ( wflag )
+            if (wflag) {
                 prtWord(HOST_STATUS_LENGTH, I18N_STATUS, 0);
-            else
+            } else {
                 prtWord(HOST_STATUS_SHORT, I18N_STATUS, 0);
+            }
 
-		if (lsbMode_ & LSB_MODE_BATCH)
-                    prtWord(HOST_JL_U_LENGTH, I18N_JL_U, -1);
+            if (lsbMode_ & LSB_MODE_BATCH)
+                prtWord(HOST_JL_U_LENGTH, I18N_JL_U, -1);
 
-                prtWord(HOST_MAX_LENGTH,   I18N_MAX, -1);
-                prtWord(HOST_NJOBS_LENGTH, I18N_NJOBS, -1);
-                prtWord(HOST_RUN_LENGTH,   I18N_RUN, -1);
-                prtWord(HOST_SSUSP_LENGTH, I18N_SSUSP, -1);
-                prtWord(HOST_USUSP_LENGTH, I18N_USUSP, -1);
-                prtWord(HOST_RSV_LENGTH,   I18N_RSV, -1);
-                printf("\n");
+            prtWord(HOST_MAX_LENGTH,   I18N_MAX, -1);
+            prtWord(HOST_NJOBS_LENGTH, I18N_NJOBS, -1);
+            prtWord(HOST_RUN_LENGTH,   I18N_RUN, -1);
+            prtWord(HOST_SSUSP_LENGTH, I18N_SSUSP, -1);
+            prtWord(HOST_USUSP_LENGTH, I18N_USUSP, -1);
+            prtWord(HOST_RSV_LENGTH,   I18N_RSV, -1);
+            printf("\n");
         };
 
         if ( repeatHost (i, hInfo) )
@@ -445,26 +686,27 @@ prtHostsShort (int numReply, struct hostInfoEnt  *hInfo)
         else
             strcpy(maxJobs,  prtDash(HOST_MAX_LENGTH));
 
-	if ( wflag )
+        if (wflag) {
             prtWordL(HOST_STATUS_LENGTH, status);
-	else
+        } else {
             prtWordL(HOST_STATUS_SHORT, status);
+        }
 
-	    if ( lsbMode_ & LSB_MODE_BATCH )
-		printf("%s", userJobLimit);
+        if (lsbMode_ & LSB_MODE_BATCH)
+            printf("%s", userJobLimit);
 
-            sprintf(fomt, "%%s%%%dd %%%dd %%%dd %%%dd %%%dd\n",
-                                  HOST_NJOBS_LENGTH,
-                                  HOST_RUN_LENGTH,
-                                  HOST_SSUSP_LENGTH,
-                                  HOST_USUSP_LENGTH,
-                                  HOST_RSV_LENGTH);
+        sprintf(fomt, "%%s%%%dd %%%dd %%%dd %%%dd %%%dd\n",
+                      HOST_NJOBS_LENGTH,
+                      HOST_RUN_LENGTH,
+                      HOST_SSUSP_LENGTH,
+                      HOST_USUSP_LENGTH,
+                      HOST_RSV_LENGTH);
 
-            printf(fomt,
-                   maxJobs,
-		   hPtr->numJobs,
-		   hPtr->numRUN, hPtr->numSSUSP, hPtr->numUSUSP,
-		   hPtr->numRESERVE);
+        printf(fomt,
+               maxJobs,
+               hPtr->numJobs,
+               hPtr->numRUN, hPtr->numSSUSP, hPtr->numUSUSP,
+               hPtr->numRESERVE);
 
     }
 
@@ -550,16 +792,7 @@ prtLoad (struct hostInfoEnt  *hPtrs, struct lsInfo *lsInfo)
     int last;
     int curLoadNum = lsInfo->numIndx + 1; /*number of load + 'slots'*/
 
-    if (!fmt) {
-        if(!(fmt=(struct indexFmt *)
-            malloc((curLoadNum + 2)*sizeof (struct indexFmt)))) {
-            lsberrno=LSBE_NO_MEM;
-            lsb_perror("print_long");
-            exit(-1);
-        }
-        for (i=0; i<NBUILTINDEX+2; i++)
-            fmt[i]=fmt1[i];
-    }
+    initLoadFormats(lsInfo);
     if ((nlp = formLINamesList (lsInfo)) == NULL) {
         fprintf (stderr, "%s\n",
             _i18n_msg_get(ls_catd,NL_SETN,1629, "Bad load index name specified")); /* catgets  1629  */
@@ -721,75 +954,94 @@ stripSpaces(char *field)
     return(cp);
 }
 
-static int
-makeFields(struct hostInfoEnt *host,
-           char *loadval[], char **dispindex, int option)
+static void
+initLoadFormats(struct lsInfo *lsInfo)
 {
-    int j, id, nf, index;
-    char *sp;
+    int curLoadNum;
+    int formatCount;
+    int i;
+
+    if (fmt)
+        return;
+
+    curLoadNum = lsInfo->numIndx + 1;
+    formatCount = MAX(curLoadNum + 2, NBUILTINDEX + 2);
+    if (!(fmt = (struct indexFmt *)
+          calloc(formatCount, sizeof(struct indexFmt)))) {
+        lsberrno = LSBE_NO_MEM;
+        lsb_perror("print_long");
+        exit(-1);
+    }
+
+    for (i = 0; i < NBUILTINDEX + 2; i++)
+        fmt[i] = fmt1[i];
+}
+
+static void
+formatLoadValue(int id, float load, int busy, char *buf, size_t buflen)
+{
+    const char *prefix = busy ? fmt[id].busy : fmt[id].ok;
     char tmpfield[MAXFIELDSIZE];
     char fmtField[MAXFIELDSIZE];
-    char firstFmt[MAXFIELDSIZE];
-    float real, avail, load;
+    float value = load * fmt[id].scale;
+    char *text;
 
-
-    nf = 0;
-    for(j=0; dispindex[j] && j < host->nIdx; j++, nf++) {
-	int newIndexLen;
-
-        id = nameToFmt(dispindex[j]);
-        if (id == DEFAULT_FMT)
-            newIndexLen = strlen(dispindex[j]);
-
-	real  = getLoad(dispindex[j], host->realLoad, &index);
-	avail = getLoad(dispindex[j], host->load, &index);
-	if (option == TRUE)
-	    load = avail;
-        else {
-	    real  = getLoad(dispindex[j], host->realLoad, &index);
-	    load = (avail >= real)? (avail - real):(real - avail);
-        }
-        if (load >= INFINIT_LOAD)
-            sp = "- ";
-        else {
-            if (option == TRUE && (host->hStatus & HOST_STAT_BUSY)
-	          && (LSB_ISBUSYON (host->busySched, index)
-		      || LSB_ISBUSYON (host->busyStop, index))) {
-                strcpy(firstFmt, fmt[id].busy);
-                sprintf(fmtField, "%s%s",firstFmt, fmt[id].normFmt);
-                sprintf(tmpfield, fmtField, load * fmt[id].scale);
-            } else {
-                strcpy(firstFmt, fmt[id].ok);
-                sprintf(fmtField, "%s%s", firstFmt, fmt[id].normFmt);
-                sprintf(tmpfield, fmtField, load * fmt[id].scale);
-            }
-            sp = stripSpaces(tmpfield);
-
-            if (strlen(sp) > fmt[id].dispLen) {
-                if (load > 1024)
-                    sprintf(fmtField, "%s%s", firstFmt, fmt[id].expFmt);
-                else
-                    sprintf(fmtField, "%s%s", firstFmt, fmt[id].normFmt);
-                if ((load > 1024) &&
-                    ((!strcmp(fmt[id].name,"mem")) ||
-                    (!strcmp(fmt[id].name,"tmp")) ||
-                    (!strcmp(fmt[id].name,"swp"))))
-                    sprintf(tmpfield,fmtField,(load*fmt[id].scale)/1024);
-                else
-                    sprintf(tmpfield,fmtField, (load * fmt[id].scale));
-            }
-            sp = stripSpaces(tmpfield);
-        }
-        if (id == DEFAULT_FMT && newIndexLen >= 7){
-	    char newFmt[10];
-	    sprintf(newFmt, " %s%d%s", "%", newIndexLen, "s");
-	    sprintf(loadval[j], newFmt, sp);
-	}
-	else
-	    sprintf(loadval[j], fmt[id].hdr, sp);
-
+    if (load >= INFINIT_LOAD) {
+        snprintf(buf, buflen, "-");
+        return;
     }
-    return(nf);
+
+    snprintf(fmtField, sizeof(fmtField), "%s%s", prefix, fmt[id].normFmt);
+    snprintf(tmpfield, sizeof(tmpfield), fmtField, value);
+    text = stripSpaces(tmpfield);
+
+    if (load > 1024 && strlen(text) > fmt[id].dispLen) {
+        snprintf(fmtField, sizeof(fmtField), "%s%s", prefix, fmt[id].expFmt);
+        if (!strcmp(fmt[id].name, "mem") || !strcmp(fmt[id].name, "tmp") ||
+            !strcmp(fmt[id].name, "swp"))
+            value /= 1024;
+        snprintf(tmpfield, sizeof(tmpfield), fmtField, value);
+        text = stripSpaces(tmpfield);
+    }
+    snprintf(buf, buflen, "%s", text);
+}
+
+static int
+makeFields(struct hostInfoEnt *host, char *loadval[], char **dispindex, int option)
+{
+    int j;
+
+    for (j = 0; j < host->nIdx && dispindex[j]; j++) {
+        int index, realIndex;
+        int id = nameToFmt(dispindex[j]);
+        int nameLen = strlen(dispindex[j]);
+        float load = getLoad(dispindex[j], host->load, host->nIdx, &index);
+        char value[MAXFIELDSIZE];
+        const char *text = "- ";
+
+        if (!option) {
+            float real = getLoad(dispindex[j], host->realLoad, host->nIdx, &realIndex);
+            if (isfinite(load) && load < INFINIT_LOAD &&
+                isfinite(real) && real < INFINIT_LOAD)
+                load = fabsf(load - real);
+            else
+                load = INFINIT_LOAD;
+        }
+        if (isfinite(load) && load < INFINIT_LOAD) {
+            int busy = option && (host->hStatus & HOST_STAT_BUSY) &&
+                       (LSB_ISBUSYON(host->busySched, index) ||
+                        LSB_ISBUSYON(host->busyStop, index));
+            formatLoadValue(id, load, busy, value, sizeof(value));
+            text = value;
+        }
+        if (id == DEFAULT_FMT && nameLen >= 7) {
+            int maxWidth = MAXFIELDSIZE - 2;
+            snprintf(loadval[j], MAXFIELDSIZE, " %*.*s",
+                     MIN(nameLen, maxWidth), maxWidth, text);
+        } else
+            sprintf(loadval[j], fmt[id].hdr, text);
+    }
+    return j;
 }
 
 static char **
@@ -818,11 +1070,15 @@ formLINamesList (struct lsInfo *lsInfo)
 }
 
 static float
-getLoad(char *dispindex, float *loads, int *index)
+getLoad(char *dispindex, float *loads, int count, int *index)
 {
     int i;
 
-    for (i = 0; i < lsInfoPtr->numIndx; i++) {
+    *index = -1;
+    if (!lsInfoPtr || !lsInfoPtr->resTable || !loads)
+        return INFINIT_LOAD;
+
+    for (i = 0; i < lsInfoPtr->numIndx && i < count; i++) {
 	if (!strcmp (dispindex, lsInfoPtr->resTable[i].name))  {
 	    *index = i;
 	    return (loads[i]);
@@ -901,17 +1157,23 @@ prtResourcesShort(int num, struct lsbSharedResourceInfo  *info)
         exit(-10);
     }
 
-    buf1 = putstr_(_i18n_msg_get(ls_catd,NL_SETN,1645, "RESOURCE")); /* catgets 1645 */
-    buf2 = putstr_(_i18n_msg_get(ls_catd,NL_SETN,1646, "TOTAL"));  /* catgets  1646 */
-    buf3 = putstr_(_i18n_msg_get(ls_catd,NL_SETN,1647, "RESERVED")); /* catgets 1647 */
-    buf4 = putstr_(_i18n_msg_get(ls_catd,NL_SETN,1648, "LOCATION")); /* catgets 1648 */
+    if (!noheader) {
+        /* catgets 1645 */
+        buf1 = putstr_(_i18n_msg_get(ls_catd, NL_SETN, 1645, "RESOURCE"));
+        /* catgets 1646 */
+        buf2 = putstr_(_i18n_msg_get(ls_catd, NL_SETN, 1646, "TOTAL"));
+        /* catgets 1647 */
+        buf3 = putstr_(_i18n_msg_get(ls_catd, NL_SETN, 1647, "RESERVED"));
+        /* catgets 1648 */
+        buf4 = putstr_(_i18n_msg_get(ls_catd, NL_SETN, 1648, "LOCATION"));
 
-    printf("%-20s%10s%15s%15s\n", buf1, buf2, buf3, buf4);
+        printf("%-20s%10s%15s%15s\n", buf1, buf2, buf3, buf4);
 
-    FREEUP(buf1);
-    FREEUP(buf2);
-    FREEUP(buf3);
-    FREEUP(buf4);
+        FREEUP(buf1);
+        FREEUP(buf2);
+        FREEUP(buf3);
+        FREEUP(buf4);
+    }
 
 
     for (i = 0; i < num; i++) {

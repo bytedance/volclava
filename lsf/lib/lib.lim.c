@@ -58,7 +58,7 @@ callLim_(enum limReqCode reqCode,
     XDR    xdrs;
     char   sbuf[8*MSGSIZE];
     char   rbuf[MAXMSGLEN];
-    char   *repBuf;
+    char   *repBuf = NULL;
     enum limReplyCode limReplyCode;
     static char first = TRUE;
     int reqLen;
@@ -122,6 +122,8 @@ callLim_(enum limReqCode reqCode,
         }
     }
 
+    if (hdr != NULL)
+        *hdr = replyHdr;
     limReplyCode = replyHdr.opCode;
 
     lsf_lim_version = (int)replyHdr.version;
@@ -129,7 +131,8 @@ callLim_(enum limReqCode reqCode,
     switch (limReplyCode) {
         case LIME_NO_ERR:
             if (drecv != NULL) {
-                if (! (*xdr_rfunc) (&xdrs, drecv, &replyHdr)) {
+                if (!(*xdr_rfunc)(&xdrs, drecv, &replyHdr) ||
+                    (reqCode == LIM_HOST_OUTPUT && XDR_GETPOS(&xdrs) != replyHdr.length)) {
                     xdr_destroy(&xdrs);
                     if (options & _USE_TCP_)
                         FREEUP(repBuf);
@@ -140,8 +143,6 @@ callLim_(enum limReqCode reqCode,
             xdr_destroy(&xdrs);
             if (options & _USE_TCP_)
                 FREEUP(repBuf);
-            if (hdr != NULL)
-                *hdr = replyHdr;
             return (0);
 
         default:
@@ -618,6 +619,9 @@ err_return_(enum limReplyCode limReplyCode)
         case LIME_BAD_FILTER:
             lserrno = LSE_BAD_NAMELIST;
             return;
+        case LIME_REPLY_TOO_LARGE:
+            lserrno = LSE_REPLY_TOO_LARGE;
+            return;
         case LIME_NO_MEM:
             lserrno = LSE_LIM_NOMEM;
             return;
@@ -638,4 +642,3 @@ err_return_(enum limReplyCode limReplyCode)
             return;
     }
 }
-

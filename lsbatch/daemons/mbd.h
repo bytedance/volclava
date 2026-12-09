@@ -1081,7 +1081,7 @@ extern int                     fastUpdHostInfo;
 extern void                 pollSbatchds(int);
 extern void                 hStatChange(struct hData *, int status);
 extern int                  checkHosts(struct infoReq*,
-                                       struct hostDataReply *);
+                                       struct hostDataReply *, int);
 extern struct hData *       getHostData(char *host);
 extern struct hData *       getHostData2(char *host);
 extern float *              getHostFactor (char *host);
@@ -1148,6 +1148,7 @@ extern int                  newJob(struct submitReq *,
 extern int                  chkAskedHosts(int, char **, int, int *,
                                           struct askedHost **,
                                           int *, int *, int);
+extern void *growJobList(void *, int, int *);
 extern int                  selectJobs(struct jobInfoReq *,
                                       struct jData ***, int *);
 extern int                  signalJob(struct signalReq *, struct lsfAuth *);
@@ -1307,6 +1308,8 @@ extern int                  do_hostInfoReq(XDR *, int, struct sockaddr_in *,
 extern int                  do_jobPeekReq(XDR *, int, struct sockaddr_in *,
                                           char *, struct LSFHeader *,
                                           struct lsfAuth *);
+extern int                  do_outputReq(XDR *, int, struct sockaddr_in *,
+                                            struct LSFHeader *, int);
 extern int                  do_jobInfoReq(XDR *, int, struct sockaddr_in *,
                                           struct LSFHeader *, int);
 extern int                  do_queueInfoReq(XDR *, int, struct sockaddr_in *,

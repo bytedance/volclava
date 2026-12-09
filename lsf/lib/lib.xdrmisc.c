@@ -181,8 +181,7 @@ xdr_lsfRusage(XDR *xdrs, struct lsfRusage *lsfRu)
 bool_t
 xdr_var_string(XDR *xdrs, char **astring)
 {
-    int pos;
-    int len;
+    u_int length;
 
     if (xdrs->x_op == XDR_FREE) {
         FREEUP(*astring);
@@ -190,35 +189,26 @@ xdr_var_string(XDR *xdrs, char **astring)
     }
 
     if (xdrs->x_op == XDR_DECODE) {
-
-        pos = XDR_GETPOS(xdrs);
         *astring = NULL;
-
-        if (!xdr_int(xdrs, &len)
-            || ((*astring = calloc(len + 1, sizeof(char))) == NULL) )
+        if (!xdr_u_int(xdrs, &length) || length >= UINT_MAX ||
+            !xdr_has_elements(xdrs, length, 1))
             return FALSE;
-
-        XDR_SETPOS(xdrs, pos);
-    } else {
-        if (*astring == NULL) {
-           char *emptyStr = "";
-           if (! xdr_string(xdrs, &emptyStr, 1)) {
-               return FALSE;
-           }          
-           return TRUE;
-        } else {
-           len = strlen(*astring);
-        }
-    }
-
-    if (! xdr_string(xdrs, astring, len + 1)) {
-        if (xdrs->x_op == XDR_DECODE) {
+        *astring = calloc((size_t)length + 1, 1);
+        if (!*astring)
+            return FALSE;
+        if (!xdr_opaque(xdrs, *astring, length)) {
             FREEUP(*astring);
+            return FALSE;
         }
-        return FALSE;
+        return TRUE;
     }
 
-    return TRUE;
+    if (!*astring) {
+        char *empty = "";
+        return xdr_string(xdrs, &empty, 0);
+    }
+    return xdr_string(xdrs, astring, LSF_MAX_FRAME_BODY);
+
 }
 
 bool_t

@@ -554,10 +554,21 @@ struct hostInfo *
 ls_gethostinfo(char *resReq, int *numhosts, char **hostlist, int listsize,
                int options)
 {
+    return ls_gethostinfo_fmt(resReq, numhosts, hostlist, listsize,
+                                 options, NULL);
+}
+
+struct hostInfo *
+ls_gethostinfo_fmt(char *resReq, int *numhosts, char **hostlist,
+                      int listsize, int options, const struct output_schema *schema)
+{
     static char fname[] = "ls_gethostinfo";
     struct decisionReq hostInfoReq;
     static struct hostInfoReply hostInfoReply;
-    struct shortLsInfo lsInfo;
+    static struct shortLsInfo lsInfo;
+    static bool_t (*prevFreeXdr)() = NULL;
+    struct LSFHeader replyHeader = {0};
+    bool_t (*replyXdr)() = schema ? xdr_o_limHostOutputReply : xdr_hostInfoReply;
     char   *hname;
     int    cc, i;
 
@@ -628,14 +639,46 @@ ls_gethostinfo(char *resReq, int *numhosts, char **hostlist, int listsize,
     else
         strcpy(hostInfoReq.resReq, " ");
 
+    hostInfoReq.numHosts = 0;
+    if (prevFreeXdr) {
+        xdr_lsffree(prevFreeXdr, (char *)&hostInfoReply, NULL);
+        memset(&hostInfoReply, 0, sizeof(hostInfoReply));
+        prevFreeXdr = NULL;
+    }
+
+    if (schema) {
+        int capability = LIM_OUTPUT_PROBE;
+
+        /* Older LIM TCP dispatchers silently drop unknown opcodes. */
+        cc = callLim_(LIM_GET_INFO, &capability, xdr_int, NULL, NULL,
+                      NULL, _USE_TCP_, &replyHeader);
+        if (cc < 0)
+            goto hostOutputDone;
+        if (replyHeader.reserved != LIM_OUTPUT_CAPABILITY) {
+            lserrno = LSE_PROTOC_LIM;
+            cc = -1;
+            goto hostOutputDone;
+        }
+        hostInfoReq.schema = *schema;
+        memset(&replyHeader, 0, sizeof(replyHeader));
+    }
+
     hostInfoReply.shortLsInfo = &lsInfo;
-    hostInfoReq.numHosts=0;
-    cc = callLim_(LIM_GET_HOSTINFO,
-                  &hostInfoReq,
-                  xdr_decisionReq,
-                  &hostInfoReply,
-                  xdr_hostInfoReply,
-                  NULL, _USE_TCP_, NULL);
+    cc = callLim_(schema ? LIM_HOST_OUTPUT : LIM_GET_HOSTINFO,
+                  &hostInfoReq, xdr_decisionReq, &hostInfoReply, replyXdr,
+                  NULL, _USE_TCP_, &replyHeader);
+    if (cc == 0 && schema && !output_contains(&hostInfoReply.schema, schema)) {
+        lserrno = LSE_OUTPUT_FIELDS;
+        cc = -1;
+    }
+    if (cc < 0) {
+        xdr_lsffree(replyXdr, (char *)&hostInfoReply, &replyHeader);
+        memset(&hostInfoReply, 0, sizeof(hostInfoReply));
+    } else {
+        prevFreeXdr = replyXdr;
+    }
+
+hostOutputDone:
 
     for (i=0; i < hostInfoReq.numPrefs; i++)
         free(hostInfoReq.preferredHosts[i]);
@@ -800,4 +843,3 @@ ls_sharedresourceinfo(char **resources, int *numResources, char *hostName, int o
     return (resourceInfoReply.resources);
 
 }
-
