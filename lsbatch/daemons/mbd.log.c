@@ -216,7 +216,7 @@ static int              switchLogDropRound(void);
 static int              switchLogRollback(void);
 static int              switchLogRollForward(int);
 static int              switchLogPublish(const char *);
-static int              writeBaselineEvents(FILE *, FILE *, char *, int);
+static int              writeBaselineEvents(struct fdHandler *, FILE *, char *, int);
 static int              writeEventRec(FILE *, struct eventRec *, int, time_t);
 static int              switchLogCountArchives(void);
 static void             switchLogRebuildIndex(void);
@@ -336,6 +336,7 @@ static void    writeQueueCtrlEvent(FILE *);
 static void    log_queueStatusAtSwitch(const struct queueCtrlEvent *);
 
 extern time_t lsb_getAcctFileTime(char *);
+extern struct eventRec *lsb_geteventrec_rd(struct fdHandler *, int *);
 
 static char    *getSignalSymbol(const struct signalReq *);
 static int     replay_arrayrequeue(struct jData *,
@@ -355,6 +356,7 @@ init_log(void)
     char           infoDir[MAXPATHLEN];
     struct stat    sbuf;
     struct stat ebuf;
+    struct fdHandler *logHandler = NULL;
     double evtMs, rpyMs;
     double evtTotal, rpyTotal;
     int  replayOK = FALSE;
@@ -449,7 +451,11 @@ init_log(void)
     }
 
     stat(elogFname, &ebuf);
-    log_fp = fopen(elogFname, "r");
+    /* Read lsb.events through the buffered line reader (read() big chunks
+     * + memchr) instead of a getc()-based FILE*: the replay is strictly
+     * sequential and read-only (O_RDONLY, no lock), so it cannot disturb
+     * the daemon's own "a+" writes to lsb.events once it starts running. */
+    logHandler = ls_openbufline(elogFname, 0);
 
     chuser(batchId);
 
@@ -459,33 +465,51 @@ init_log(void)
     rpyTotal = 0.0;
     BLOCK_TIMING_INIT(replayTimeTbl, RTYPE_N);
     BLOCK_TIMING_INIT(acctTimeTbl, ATYPE_N);
-    if (log_fp != NULL) {
+    if (logHandler != NULL) {
 
         if (lsberrno == LSBE_EOF)
             lsberrno = LSBE_NO_ERROR;
 
 
         while (lsberrno != LSBE_EOF) {
-            TIMEVAL2(0, logPtr = lsb_geteventrec(log_fp, &lineNum), evtMs);
+            TIMEVAL2(0, logPtr = lsb_geteventrec_rd(logHandler, &lineNum), evtMs);
             TIMEVAL_INC(0, evtTotal, evtMs);
             if (logPtr == NULL) {
 
                 if (lsberrno != LSBE_EOF) {
-                    ls_syslog(LOG_ERR, "\
+                    /* lsb_sysmsg() reads the global errno, not the read's */
+                    if (lsberrno == LSBE_SYS_CALL && logHandler != NULL) {
+                        ls_syslog(LOG_ERR, "\
+%s: Reading event file <%s> at line <%d>: read() failed, %s (errno %d, fd %d)",
+                                  fname,
+                                  elogFname,
+                                  lineNum,
+                                  strerror(logHandler->err),
+                                  logHandler->err,
+                                  logHandler->fd);
+                    } else {
+                        ls_syslog(LOG_ERR, "\
 %s: Reading event file <%s> at line <%d>: %s",
-                              fname,
-                              elogFname,
-                              lineNum,
-                              lsb_sysmsg());
+                                  fname,
+                                  elogFname,
+                                  lineNum,
+                                  lsb_sysmsg());
+                    }
                     first = FALSE;
                     if (lsberrno == LSBE_NO_MEM) {
 
                         mbdDie(MASTER_MEM);
                     }
 
+                    /* do not serve on, or publish, a truncated log */
+                    if (lsberrno == LSBE_SYS_CALL) {
+                        ls_closebufline(logHandler);
+                        mbdDie(MASTER_FATAL);
+                    }
+
                 } else {
-                    FCLOSEUP(&log_fp);
-                    log_fp = NULL;
+                    ls_closebufline(logHandler);
+                    logHandler = NULL;
                 }
                 continue;
             }
@@ -503,10 +527,10 @@ init_log(void)
             }
         }
 
-        if (log_fp)
-            FCLOSEUP(&log_fp);
+        if (logHandler)
+            ls_closebufline(logHandler);
 
-        TIMEVAL_MSG(0, "init_log/lsb_geteventrec()", evtTotal, lineNum, "lines");
+        TIMEVAL_MSG(0, "init_log/lsb_geteventrec_rd()", evtTotal, lineNum, "lines");
         TIMEVAL_MSG(0, "init_log/replay_event()", rpyTotal, lineNum, "lines");
         BLOCK_TIMING_LOG(1, replayTimeTbl, RTYPE_N, "times");
 
@@ -2959,7 +2983,7 @@ Acct_exiterr:
  * an orphaned child during the scan.
  */
 static int
-writeBaselineEvents(FILE *efp, FILE *tmpfp, char *tmpfn, int inChild)
+writeBaselineEvents(struct fdHandler *logHandler, FILE *tmpfp, char *tmpfn, int inChild)
 {
     static char             fname[] = "writeBaselineEvents";
     int                     lineNum = 0;
@@ -2972,17 +2996,30 @@ writeBaselineEvents(FILE *efp, FILE *tmpfp, char *tmpfn, int inChild)
 
     while (lsberrno != LSBE_EOF) {
 
-        if ((logPtr = lsb_geteventrec(efp, &lineNum)) == NULL) {
+        if ((logPtr = lsb_geteventrec_rd(logHandler, &lineNum)) == NULL) {
             if (lsberrno != LSBE_EOF) {
-                ls_syslog(LOG_ERR, "\
-%s: reading line %d in file %s: %s", fname, lineNum,
-                     elogFname, lsb_sysmsg());
+                /* lsb_sysmsg() reads the global errno, not the read's */
+                if (lsberrno == LSBE_SYS_CALL && logHandler != NULL) {
+                    ls_syslog(LOG_ERR, "\
+%s: Reading event file <%s> at line <%d>: read() failed, %s (errno %d, fd %d)",
+                              fname, elogFname, lineNum,
+                              strerror(logHandler->err), logHandler->err,
+                              logHandler->fd);
+                } else {
+                    ls_syslog(LOG_ERR, "\
+%s: Reading event file <%s> at line <%d>: %s",
+                              fname, elogFname, lineNum, lsb_sysmsg());
+                }
 
                 if (lsberrno == LSBE_NO_MEM) {
                     if (inChild)
                         return -1;
                     mbdDie(MASTER_MEM);
                 }
+
+                /* do not publish a truncated baseline */
+                if (lsberrno == LSBE_SYS_CALL)
+                    return -1;
 
             } else {
 
@@ -3127,7 +3164,8 @@ switch_log(void)
     sigset_t                newmask, oldmask;
     char                    tmpfn[MAXFILENAMELEN];
     int                     i, errnoSv;
-    FILE                   *efp, *tmpfp;
+    FILE                   *tmpfp;
+    struct fdHandler       *logHandler;
     long                   pos;
     int                    totalEventFile;
     char                   indexFile[MAXFILENAMELEN];
@@ -3183,10 +3221,10 @@ switch_log(void)
         ls_syslog(LOG_ERR, I18N(6870,"%s: fchmod on %s failed: %m"), fname, tmpfn);/*catgets 6870 */
     }
 
-    efp = fopen(elogFname, "r");
-    if (efp == NULL) {
+    logHandler = ls_openbufline(elogFname, 0);
+    if (logHandler == NULL) {
         chuser(batchId);
-        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL_M, fname, "fopen", elogFname);
+        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline", elogFname);
         FCLOSEUP(&tmpfp);
         goto exiterr;
     }
@@ -3198,9 +3236,9 @@ switch_log(void)
     initHostCtrlTable();
     initQueueCtrlTable();
 
-    if (writeBaselineEvents(efp, tmpfp, tmpfn, FALSE) < 0) {
+    if (writeBaselineEvents(logHandler, tmpfp, tmpfn, FALSE) < 0) {
         chuser(managerId);
-        FCLOSEUP(&efp);
+        ls_closebufline(logHandler);
         FCLOSEUP(&tmpfp);
         unlink (tmpfn);
         chuser(batchId);
@@ -3209,7 +3247,7 @@ switch_log(void)
         goto exiterr;
     }
 
-    FCLOSEUP(&efp);
+    ls_closebufline(logHandler);
 
     /* Step 4: history seek position = end of the baseline */
     chuser(managerId);
@@ -4548,7 +4586,7 @@ switchLogChildMain(void)
     static char     fname[] = "switchLogChild";
     struct eventRec rec;
     FILE           *tmpfp;
-    FILE           *efp;
+    struct fdHandler *logHandler;
     long            pos;
     int             totalEventFile;
 
@@ -4569,8 +4607,8 @@ switchLogChildMain(void)
         switchChildAbort(TRUE);
     }
 
-    if ((efp = fopen(elogFname, "r")) == NULL) {
-        ls_syslog(LOG_DEBUG, I18N_FUNC_S_FAIL_M, fname, "fopen", elogFname);
+    if ((logHandler = ls_openbufline(elogFname, 0)) == NULL) {
+        ls_syslog(LOG_DEBUG, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline", elogFname);
         switchChildAbort(TRUE);
     }
 
@@ -4579,11 +4617,11 @@ switchLogChildMain(void)
     initHostCtrlTable();
     initQueueCtrlTable();
 
-    if (writeBaselineEvents(efp, tmpfp, tmpElogFname, TRUE) < 0) {
+    if (writeBaselineEvents(logHandler, tmpfp, tmpElogFname, TRUE) < 0) {
         ls_syslog(LOG_DEBUG, I18N_FUNC_FAIL, fname, "writeBaselineEvents");
         switchChildAbort(FALSE);
     }
-    FCLOSEUP(&efp);
+    ls_closebufline(logHandler);
 
     /* Step 3: the history position is the end of the baseline */
     pos = ftell(tmpfp);

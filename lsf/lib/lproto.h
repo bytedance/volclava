@@ -309,6 +309,27 @@ extern char *getNextLine_conf(struct lsConf *, int);
 extern char *nextline_(FILE *);
 extern void subNewLine_(char*);
 
+/********************************************************************************
+ * struct fdHandler
+ * Description：
+ *     Buffered line reader state used by ls_openbufline()/ls_getbufline()
+ *     (see lib.words.c).  buf holds one extra byte so the last line can
+ *     always be NUL-terminated.
+ ********************************************************************************/
+struct fdHandler {
+    int     fd;        /* read-only file descriptor of the file being read */
+    char   *buf;       /* line buffer; buf[bufSize] is reserved for the NUL byte */
+    size_t  bufSize;   /* usable capacity of buf (buf holds one extra byte) */
+    size_t  dataLen;   /* number of valid bytes currently in buf */
+    size_t  scanOff;   /* offset in buf where the next unparsed line starts */
+    int     eof;       /* TRUE once read() has returned 0 (end of file) */
+    int     err;       /* errno of the failed read()/realloc(); 0 if none */
+};
+
+extern struct fdHandler *ls_openbufline(const char *, size_t);
+extern char *ls_getbufline(struct fdHandler *);
+extern void ls_closebufline(struct fdHandler *);
+
 extern void doSkipSection(FILE *, int *, char *, char *);
 extern int isSectionEnd (char *, char *, int *, char *);
 extern int keyMatch (struct keymap *keyList, char *line, int exact);

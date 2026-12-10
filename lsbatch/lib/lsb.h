@@ -122,3 +122,7 @@ extern int packAllJobFiles(struct lenData *jf_array, int job_count,
 #define TRAVERSE_FS_SIZE 1    
 #define TRAVERSE_FS_SACCTXDR 2
 extern int traverseSATree(struct shareAcctInfoEnt *, int, int (*)(), ...);
+
+/* struct fdHandler is private to lproto.h, so this cannot live in the
+ * installed lsbatch.h. */
+extern struct eventRec *lsb_geteventrec_rd(struct fdHandler *, int *);
