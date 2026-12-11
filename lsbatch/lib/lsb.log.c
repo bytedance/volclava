@@ -120,6 +120,9 @@ struct eventRec *lsb_geteventrec_ex(FILE *log_fp, int *LineNum,
                                     char* usedLine);
 time_t lsb_getAcctFileTime(char * fileName);
 
+static struct eventRec *parseEventRecLine(char *, char *);
+static int buflineIsBlank(const char *);
+
 #define copyQStr(line, maxLen, nonNil, destStr)    {            \
         char *tmpLine;                                          \
         int ccount;                                             \
@@ -353,6 +356,79 @@ lsb_closeelog(struct eventLogHandle *eventLogHandle)
     }
 }
 
+/* Return TRUE if the line contains nothing but isspace() characters.
+ * getNextLineC_() silently skips such lines; keep the same behaviour in
+ * the buffered reader path. */
+static int
+buflineIsBlank(const char *line)
+{
+    for (; *line != '\0'; line++)
+        if (!isspace((unsigned char)*line))
+            return FALSE;
+
+    return TRUE;
+}
+
+/********************************************************************************
+ * lsb_geteventrec_rd
+ * Description：
+ *     Buffered-reader version of lsb_geteventrec(): read the next event
+ *     record from a reader opened by ls_openbufline(), skipping '#'
+ *     comment and blank lines like lsb_geteventrec_ex() does.
+ *
+ * Input:
+ *     rd      [in/out] reader handle returned by ls_openbufline()
+ *     LineNum [in/out] event record counter, incremented once per call
+ *
+ * Return:
+ *     Pointer to the parsed event record; NULL at end of file or on
+ *     failure, with lsberrno set: LSBE_EOF, LSBE_SYS_CALL (errno holds
+ *     the reason) or LSBE_NO_MEM.
+ ********************************************************************************/
+struct eventRec *
+lsb_geteventrec_rd(struct fdHandler *rd, int *LineNum)
+{
+    static char fname[] = "lsb_geteventrec_rd";
+    char *line;
+    int   svErrno;
+
+    if (LineNum != NULL)
+        (*LineNum)++;
+
+    if (rd == NULL) {
+        errno = EINVAL;
+        lsberrno = LSBE_SYS_CALL;
+        return NULL;
+    }
+
+    line = ls_getbufline(rd);
+    while (line != NULL && (line[0] == '#' || buflineIsBlank(line)))
+        line = ls_getbufline(rd);
+
+    if (line == NULL) {
+        if (rd->err == ENOMEM) {
+            lsberrno = LSBE_NO_MEM;
+            return NULL;
+        }
+        if (rd->err != 0) {
+            /* an I/O error must not end the replay as if it were EOF */
+            svErrno = rd->err;
+            ls_syslog(LOG_DEBUG, "%s: read() on file descriptor <%d> failed: %s",
+                      fname, rd->fd, strerror(svErrno));
+            lsberrno = LSBE_SYS_CALL;
+            errno = svErrno;
+            return NULL;
+        }
+        lsberrno = LSBE_EOF;
+        return NULL;
+    }
+
+    if (logclass & LC_TRACE)
+        ls_syslog(LOG_DEBUG2, "%s: line=%s", fname, line);
+
+    return parseEventRecLine(line, NULL);
+}
+
 struct eventRec *
 lsb_geteventrec(FILE *log_fp, int *LineNum)
 {
@@ -364,26 +440,7 @@ struct eventRec *
 lsb_geteventrec_ex(FILE *log_fp, int *LineNum, char* usedLine)
 {
     static  char            fname[] = "lsb_geteventrec";
-    int                     cc;
-    int                     ccount;
     char*                   line;
-    char                    etype[MAX_LSB_NAME_LEN];
-    char*                   namebuf = NULL;
-    static struct eventRec* logRec;
-    int                     eventKind;
-    int tempTimeStamp;
-
-    if (logRec != NULL)  {
-        freeLogRec(logRec);
-        free(logRec);
-    }
-
-
-    logRec = (struct eventRec *) calloc (1, sizeof (struct eventRec));
-    if (logRec == NULL) {
-        lsberrno = LSBE_NO_MEM;
-        return NULL;
-    }
 
     (*LineNum)++;
 
@@ -400,7 +457,6 @@ lsb_geteventrec_ex(FILE *log_fp, int *LineNum, char* usedLine)
 
         line = getNextLine_(log_fp, FALSE);
         if (line == NULL) {
-            fclose(log_fp);
             lsberrno = LSBE_EOF;
             return NULL;
         }
@@ -408,6 +464,36 @@ lsb_geteventrec_ex(FILE *log_fp, int *LineNum, char* usedLine)
 
     if (logclass & LC_TRACE)
         ls_syslog(LOG_DEBUG2, "%s: line=%s", fname, line);
+
+    return parseEventRecLine(line, usedLine);
+}
+
+/* Common body of lsb_geteventrec_ex() and lsb_geteventrec_rd(): parse one
+ * event line (with its leading comment lines already skipped) into a
+ * struct eventRec.  The returned record is owned by this function: it is
+ * freed and re-allocated on the next call, so callers must not keep it. */
+static struct eventRec *
+parseEventRecLine(char *line, char* usedLine)
+{
+    static  char            fname[] = "parseEventRecLine";
+    int                     cc;
+    int                     ccount;
+    char                    etype[MAX_LSB_NAME_LEN];
+    char*                   namebuf = NULL;
+    static struct eventRec* logRec;
+    int                     eventKind;
+    int tempTimeStamp;
+
+    if (logRec != NULL)  {
+        freeLogRec(logRec);
+        free(logRec);
+    }
+
+    logRec = (struct eventRec *) calloc (1, sizeof (struct eventRec));
+    if (logRec == NULL) {
+        lsberrno = LSBE_NO_MEM;
+        return NULL;
+    }
 
     if (usedLine) {
         strcpy(usedLine, line);
