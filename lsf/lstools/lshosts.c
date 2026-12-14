@@ -30,6 +30,10 @@
 
 #include "../lib/lproto.h"
 #include "../intlib/intlibout.h"
+#include "../intlib/outfields.h"
+#include "../intlib/outputopts.h"
+
+static int jsonflag = 0;
 
 #include <math.h>
 
@@ -38,6 +42,8 @@
 
 static void usage(char *);
 static void print_long(struct hostInfo *hostInfo);
+static void print_o(struct hostInfo *hostInfo, int numHosts,
+                    const struct fmt_request *request, int noheader);
 static char *stripSpaces(char *);
 
 
@@ -88,7 +94,9 @@ stripSpaces(char *field)
 static void
 usage(char *cmd)
 {
-    fprintf(stderr, "%s: %s [-h] [-V] [-w | -l] [-R res_req] [host_name ...]\n", I18N_Usage, cmd);
+    fprintf(stderr, "%s: %s [-h] [-V] "
+            "[-l | [[-w | -o output_format [-json]] [-noheader]]] "
+            "[-R res_req] [host_name ...]\n", I18N_Usage, cmd);
     fprintf(stderr, "%s\n %s [-h] [-V] -s [static_resouce_name ...]\n", I18N_or, cmd);
 }
 
@@ -100,7 +108,6 @@ print_long(struct hostInfo *hostInfo)
     char  *sp;
     static char first = TRUE;
     static char line[132];
-    static char newFmt[10];
     int newIndexLen, retVal;
     static char **indxnames;
     char **shareNames, **shareValues, **formats;
@@ -133,8 +140,8 @@ print_long(struct hostInfo *hostInfo)
                 fmtid = i;
 
             if ((fmtid == MEM +1) && (newIndexLen = strlen(indxnames[i])) >= 7) {
-	        sprintf(newFmt, "%s%d%s", "%", newIndexLen+1, "s");
-		sprintf(tmpbuf, newFmt, indxnames[i]);
+		snprintf(tmpbuf, sizeof(tmpbuf), "%*s", newIndexLen + 1,
+                         indxnames[i]);
 	    }
             else
                 sprintf(tmpbuf, fmt[fmtid].hdr, indxnames[i]);
@@ -274,8 +281,7 @@ print_long(struct hostInfo *hostInfo)
             sp = stripSpaces(tmpfield);
         }
 	if ((id == MEM + 1) && (newIndexLen = strlen (indxnames[i])) >= 7 ){
-	    sprintf(newFmt, "%s%d%s", "%", newIndexLen+1, "s");
-            printf(newFmt, sp);
+            printf("%*s", newIndexLen + 1, sp);
         }
 	else
             printf(fmt[id].hdr, sp);
@@ -284,28 +290,273 @@ print_long(struct hostInfo *hostInfo)
     printf("\n");
 }
 
+static const char *
+get_unit_suffix(unitTypes unit)
+{
+    switch (unit) {
+    case Gigabytes:
+        return "G";
+    case Terabytes:
+        return "T";
+    case Petabytes:
+        return "P";
+    case Exabytes:
+        return "E";
+    case Megabytes:
+    default:
+        return "M";
+    }
+}
+
+static double
+get_unit_scale(unitTypes unit)
+{
+    double scale = 1.0;
+    int i;
+
+    for (i = 0; i < (int)unit; i++)
+        scale *= 1024.0;
+
+    return scale;
+}
+
+static void
+format_space(int value, unitTypes unit, char *buf, size_t buflen)
+{
+    double scaled;
+
+    if (value <= 0) {
+        snprintf(buf, buflen, "-");
+        return;
+    }
+
+    scaled = (double)value / get_unit_scale(unit);
+    snprintf(buf, buflen, "%g%s", scaled, get_unit_suffix(unit));
+}
+
+static void
+format_int(int value, char *buf, size_t buflen)
+{
+    if (value > 0)
+        snprintf(buf, buflen, "%d", value);
+    else
+        snprintf(buf, buflen, "-");
+}
+
+static char *
+make_resource_string(struct hostInfo *hostInfo)
+{
+    int i;
+    size_t needed = 3;
+    size_t used = 0;
+    char *value;
+
+    if (hostInfo->nRes <= 0 || !hostInfo->resources)
+        return strdup("-");
+
+    for (i = 0; i < hostInfo->nRes; i++) {
+        const char *resource = hostInfo->resources[i];
+        size_t length;
+
+        if (!resource || resource[0] == '\0')
+            resource = "-";
+        length = strlen(resource);
+        needed += length + (i > 0 ? 1 : 0);
+    }
+
+    value = malloc(needed);
+    if (!value)
+        return NULL;
+
+    value[used++] = '(';
+    for (i = 0; i < hostInfo->nRes; i++) {
+        const char *resource = hostInfo->resources[i];
+        size_t length;
+
+        if (!resource || resource[0] == '\0')
+            resource = "-";
+        length = strlen(resource);
+        if (i > 0)
+            value[used++] = ' ';
+        memcpy(value + used, resource, length);
+        used += length;
+    }
+    value[used++] = ')';
+    value[used] = '\0';
+    return value;
+}
+
+
+static const char *
+lim_host_name(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return hostInfo->hostName[0] ? hostInfo->hostName : "-";
+}
+
+static const char *
+lim_type(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return hostInfo->hostType && hostInfo->hostType[0]
+           ? hostInfo->hostType : "-";
+}
+
+static const char *
+lim_model(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return hostInfo->hostModel && hostInfo->hostModel[0]
+           ? hostInfo->hostModel : "-";
+}
+
+static const char *
+lim_cpuf(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%.1f", hostInfo->cpuFactor);
+    return buf;
+}
+
+static const char *
+lim_ncpus(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_int(hostInfo->maxCpus, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_maxmem(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxMem, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_maxswp(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxSwap, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_server(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    snprintf(buf, buflen, "%s", hostInfo->isServer ? I18N_Yes : I18N_No);
+    return buf;
+}
+
+static const char *
+lim_resources(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    return resources;
+}
+
+static const char *
+lim_maxtmp(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    format_space(hostInfo->maxTmp, unit, buf, buflen);
+    return buf;
+}
+
+static const char *
+lim_run_windows(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen)
+{
+    if (hostInfo->isServer)
+        return hostInfo->windows && hostInfo->windows[0] &&
+               strcmp(hostInfo->windows, "-") != 0
+               ? hostInfo->windows : "always open";
+    else
+        snprintf(buf, buflen, "-");
+    return buf;
+}
+
+static const char *(*const lim_getters[OUTPUT_LIM_FIELDS_COUNT])(struct hostInfo *hostInfo, unitTypes unit, const char *resources, char *buf, size_t buflen) = {
+    [LIM_UI_HOST_NAME] = lim_host_name,
+    [LIM_UI_TYPE] = lim_type,
+    [LIM_UI_MODEL] = lim_model,
+    [LIM_UI_CPUF] = lim_cpuf,
+    [LIM_UI_NCPUS] = lim_ncpus,
+    [LIM_UI_MAXMEM] = lim_maxmem,
+    [LIM_UI_MAXSWP] = lim_maxswp,
+    [LIM_UI_SERVER] = lim_server,
+    [LIM_UI_RESOURCES] = lim_resources,
+    [LIM_UI_MAXTMP] = lim_maxtmp,
+    [LIM_UI_NPROCS] = lim_ncpus,
+    [LIM_UI_RUN_WINDOWS] = lim_run_windows,
+};
+
+static void
+print_o(struct hostInfo *hostInfo, int numHosts,
+        const struct fmt_request *request, int noheader)
+{
+    cJSON *records = jsonflag ? cJSON_CreateArray() : NULL;
+    cJSON *record = NULL;
+    char value[MAXLINELEN];
+    unitTypes unit = unitForLimits;
+    int needResources, i, j;
+
+    needResources = output_has(&request->schema, LIM_OUTPUT_RESOURCES);
+    if (jsonflag && !records) exit(-1);
+    if (!jsonflag && !noheader)
+        fmt_output_print_header(stdout, request);
+    for (i = 0; i < numHosts; i++) {
+        char *resources = NULL;
+
+        if (needResources)
+            resources = make_resource_string(&hostInfo[i]);
+        if (needResources && !resources) {
+            lserrno = LSE_MALLOC;
+            ls_perror("make_resource_string");
+            exit(-1);
+        }
+        if (jsonflag) {
+            record = cJSON_CreateObject();
+            if (!record) { cJSON_Delete(records); exit(-1); }
+            cJSON_AddItemToArray(records, record);
+        }
+        for (j = 0; j < request->num_columns; j++) {
+            const char *fieldValue;
+
+            fieldValue = lim_getters[request->columns[j].ui_index](&hostInfo[i], unit, resources ? resources : "-", value, sizeof(value));
+            if (jsonflag) {
+                if (fmt_json_value(record, request, j, fieldValue) < 0) {
+                    cJSON_Delete(records);
+                    exit(-1);
+                }
+            } else fmt_output_print_value(stdout, request, j, fieldValue);
+        }
+        if (!jsonflag) fmt_output_print_eol(stdout);
+        free(resources);
+    }
+
+    if (jsonflag && fmt_json_print(stdout, "lshosts", "HOSTS", records) < 0)
+        exit(-1);
+}
+
 int
 main(int argc, char **argv)
 {
     static char fname[] = "lshosts/main";
-    char   *namebufs[256];
+    char   **namebufs = NULL;
     struct hostInfo *hostinfo;
     int    numhosts = 0;
     struct hostent *hp;
     int    i, j;
     char   *resReq = NULL;
+    char   *fieldName = NULL;
     char   longformat = FALSE;
     char   longname = FALSE;
+    char   oflag = FALSE;
+    int    noheader = FALSE;
     char   staticResource = FALSE, otherOption = FALSE;
     int extView = FALSE;
     int achar;
     int     unknown;
     int     options=0;
     int isClus;
-    int rc;
+    struct fmt_request formatRequest = {0};
+    char fmtErrbuf[MAXLINELEN];
+    const struct output_schema *schema = NULL;
 
 
-    rc = _i18n_init ( I18N_CAT_MIN );
+    _i18n_init ( I18N_CAT_MIN );
 
     if (ls_initdebug(argv[0]) < 0) {
         ls_perror("ls_initdebug");
@@ -314,67 +565,98 @@ main(int argc, char **argv)
     if (logclass & (LC_TRACE))
         ls_syslog(LOG_DEBUG, "%s: Entering this routine...", fname);
 
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-h") == 0) {
-            usage(argv[0]);
-            exit (0);
-        } else if (strcmp(argv[i], "-V") == 0) {
-            fputs(_LS_VERSION_, stdout);
-            exit(0);
-        } else if (strcmp(argv[i], "-s") == 0) {
-            if (otherOption == TRUE) {
+    while ((achar = getopt_output(argc, argv, "hVseR:lwo:")) != EOF) {
+        switch (achar) {
+            case 'h':
                 usage(argv[0]);
-                exit(-1);
-            }
-            staticResource = TRUE;
-            optind = i + 1;
-        } else if (strcmp(argv[i], "-e") == 0) {
-            if (otherOption == TRUE || staticResource == FALSE) {
-                usage(argv[0]);
-                exit(-1);
-            }
-            optind = i + 1;
-            extView = TRUE;
-        } else if (strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "-l") == 0
-                  || strcmp(argv[i], "-w") == 0) {
-            otherOption = TRUE;
-            if (staticResource == TRUE) {
-                usage(argv[0]);
-                exit(-1);
-            }
-        }
-    }
-
-    if (staticResource == TRUE) {
-        displayShareResource(argc, argv, optind, TRUE, extView );
-    } else {
-        while ((achar = getopt(argc, argv, "R:lw")) != EOF) {
- 	    switch (achar) {
+                exit(0);
+            case 'V':
+                fputs(_LS_VERSION_, stdout);
+                exit(0);
+            case OPT_NOHEADER:
+                noheader = TRUE;
+                break;
+            case 's':
+                staticResource = TRUE;
+                continue;
+            case 'e':
+                if (!staticResource) {
+                    usage(argv[0]);
+                    exit(-1);
+                }
+                extView = TRUE;
+                continue;
+            case OPT_JSON:
+                jsonflag = 1;
+                break;
             case 'R':
-	        if (strlen(optarg) > MAXLINELEN) {
-                        printf(" %s", I18N(1645, "The resource requirement string exceeds the maximum length of 512 characters. Specify a shorter resource requirement.\n")); /* catgets  1645  */
-		        exit (-1);
-	        }
-	        resReq = optarg;
-	        break;
+                if (strlen(optarg) > MAXLINELEN) {
+                    printf(" %s", I18N(1645, "The resource requirement string exceeds the maximum length of 512 characters. Specify a shorter resource requirement.\n")); /* catgets  1645  */
+                    exit (-1);
+                }
+                resReq = optarg;
+                break;
             case 'l':
-	        longformat = TRUE;
-	        break;
+                if (longname || oflag) {
+                    usage(argv[0]);
+                    exit(-1);
+                }
+                longformat = TRUE;
+                break;
             case 'w':
-	        longname = TRUE;
-	        break;
+                if (longformat || oflag) {
+                    usage(argv[0]);
+                    exit(-1);
+                }
+                longname = TRUE;
+                break;
+            case 'o':
+                if (longformat || longname || oflag || *optarg == '\0') {
+                    usage(argv[0]);
+                    exit(-1);
+                }
+                oflag = TRUE;
+                fieldName = optarg;
+                break;
             default:
-	        usage(argv[0]);
-	        exit(-1);
-	    }
+                usage(argv[0]);
+                exit(-1);
+        }
+        otherOption = TRUE;
+    }
+    if ((staticResource && otherOption) || (longformat && noheader)) {
+        usage(argv[0]);
+        exit(-1);
+    }
+    if (staticResource) {
+        displayShareResource(argc, argv, optind, TRUE, extView);
+    } else {
+        namebufs = calloc((size_t)argc + 1, sizeof(char *));
+        if (!namebufs) {
+            lserrno = LSE_MALLOC;
+            ls_perror("calloc");
+            exit(-1);
+        }
+        if (jsonflag && !oflag) {
+            fprintf(stderr, "lshosts: -json requires -o.\n");
+            exit(-1);
+        }
+        if (oflag) {
+            if (fmt_output_parse(fieldName, output_lim_fields,
+                                 OUTPUT_LIM_FIELDS_COUNT,
+                                 &formatRequest, fmtErrbuf,
+                                 sizeof(fmtErrbuf)) < 0) {
+                fprintf(stderr, "%s\n", fmtErrbuf);
+                exit(-1);
+            }
+            schema = &formatRequest.schema;
         }
 
-        i=0;
+	        i=0;
         unknown = 0;
         for ( ; optind < argc ; optind++) {
     	    if (strcmp(argv[optind],"allclusters") == 0) {
 	        options = ALL_CLUSTERS;
-	        i = 0;
                 break;
             }
             if ( (isClus = ls_isclustername(argv[optind])) < 0 ) {
@@ -388,34 +670,55 @@ main(int argc, char **argv)
                 unknown = 1;
                 continue;
             }
-            namebufs[i] = strdup(hp->h_name);
-            if (namebufs[i] == NULL) {
-                perror("strdup()");
+            namebufs[i] = strdup(isClus ? argv[optind] : hp->h_name);
+            if (!namebufs[i]) {
+                for (j = 0; j < i; j++)
+                    free(namebufs[j]);
+                free(namebufs);
+                if (oflag)
+                    fmt_output_free(&formatRequest);
+                lserrno = LSE_MALLOC;
+                ls_perror("strdup");
                 exit(-1);
             }
             i++;
         }
 
-        if (i == 0 && unknown == 1)
+        if (i == 0 && unknown && !(options & ALL_CLUSTERS)) {
+            free(namebufs);
+            if (oflag)
+                fmt_output_free(&formatRequest);
             exit(-1);
-
-        if (i == 0) {
-            TIMEIT(0, (hostinfo = ls_gethostinfo(resReq, &numhosts, NULL, 0,
-                                                 options)), "ls_gethostinfo");
-            if (hostinfo == NULL) {
-                ls_perror("ls_gethostinfo()");
-                exit(-1);
-            }
-        } else {
-    	    TIMEIT(0, (hostinfo = ls_gethostinfo(resReq, &numhosts, namebufs,
-                                                 i, 0)), "ls_gethostinfo");
-	    if (hostinfo == NULL) {
-	        ls_perror("ls_gethostinfo");
-	        exit(-1);
-	    }
         }
 
-        if (!longformat && !longname) {
+        {
+            int selected = options & ALL_CLUSTERS ? 0 : i;
+            TIMEIT(0, (hostinfo = ls_gethostinfo_fmt(resReq, &numhosts,
+                                                        selected ? namebufs : NULL,
+                                                        selected, selected ? 0 : options,
+                                                        schema)),
+                   "ls_gethostinfo_fmt");
+        }
+        for (j = 0; j < i; j++)
+            free(namebufs[j]);
+        free(namebufs);
+
+        if (!hostinfo) {
+            if (oflag)
+                fmt_output_free(&formatRequest);
+            if (oflag && lserrno == LSE_PROTOC_LIM)
+                fprintf(stderr, "Server version does not support custom output.\n");
+            else
+                ls_perror("ls_gethostinfo");
+            exit(-1);
+        }
+
+        if (oflag) {
+            print_o(hostinfo, numhosts, &formatRequest, noheader);
+            fmt_output_free(&formatRequest);
+            _i18n_end ( ls_catd );
+            exit(0);
+        } else if (!noheader && !longformat && !longname) {
 	    char *buf1, *buf2, *buf3, *buf4, *buf5;
 	    char *buf6, *buf7, *buf8, *buf9;
 
@@ -442,7 +745,7 @@ main(int argc, char **argv)
 	    FREEUP(buf8);
 	    FREEUP(buf9);
 
-        } else if (longname) {
+        } else if (!noheader && longname) {
 	    char *buf1, *buf2, *buf3, *buf4, *buf5;
 	    char *buf6, *buf7, *buf8, *buf9;
 
@@ -531,4 +834,3 @@ main(int argc, char **argv)
     _i18n_end ( ls_catd );
     return(0);
 }
-

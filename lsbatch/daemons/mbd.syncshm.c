@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Bytedance Ltd. and/or its affiliates
  */
 #include "mbd.h"
+#include "../../lsf/lib/lib.xdr.h"
 #include "mbd.query.h"
 
 #include <errno.h>
@@ -11,8 +12,6 @@
 #include <sys/shm.h>
 #include <time.h>
 
-extern int ensureJobListCapacity(void ***, int, int *, int);
-extern int packJobInfo(struct jData *, int, char **, int, int, int);
 extern int findLastJob(int, struct jData *, struct jData **);
 
 long long syncShmXdrBufferSize = 0;     /* SHM XDR ring size in bytes. */
@@ -545,7 +544,6 @@ selectQmbdShmSyncJobs(struct jobInfoReq *jobInfoReq,
     struct gData *uGrp = NULL;
     int numJobs = 0;
     int arraysize = 0;
-    int ret = 0;
     struct uData *uPtr = NULL;
     int currentIndex = 0, startIndex;
     int i = 0;
@@ -599,12 +597,9 @@ selectQmbdShmSyncJobs(struct jobInfoReq *jobInfoReq,
         if (checkQmbdShmJobMatch((void *)metaData, jobInfoReq, allqueues,
                                  allusers, allhosts, uGrp, uPtr,
                                  searchJobName, JOB_TYPE_METADATA)) {
-            ret = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                        &arraysize, JOB_TYPE_METADATA);
-            if (ret != LSBE_NO_ERROR) {
-                FREEUP(joblist);
-                return ret;
-            }
+            joblist = growJobList(joblist, numJobs, &arraysize);
+            if (!joblist)
+                return LSBE_NO_MEM;
             if (jobInfoReq->options & LAST_JOB) {
                 /*
                  * The SHM ring is scanned from this qmbd reader's snapshot
@@ -767,12 +762,10 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                 if (job->type == JGRP_NODE_ARRAY
                     && checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
-                    retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                     &arraysize, JOB_TYPE_METADATA);
-                    if (retError != LSBE_NO_ERROR) {
-                        FREEUP(joblist);
+                    joblist = growJobList(joblist, numJobs, &arraysize);
+                    if (!joblist) {
                         freeIdxList(idxList);
-                        return retError;
+                        return LSBE_NO_MEM;
                     }
                     joblist[numJobs++] = job;
                 }
@@ -785,25 +778,20 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
                         continue;
                     if (checkQmbdShmJgrpMatch(jobInfoReq, meta, allqueues,
                                               allusers, allhosts, uGrp, idxList)) {
-                        retError = ensureJobListCapacity((void ***)&joblist,
-                                                         numJobs, &arraysize,
-                                                         JOB_TYPE_METADATA);
-                        if (retError != LSBE_NO_ERROR) {
-                            FREEUP(joblist);
+                        joblist = growJobList(joblist, numJobs, &arraysize);
+                        if (!joblist) {
                             freeIdxList(idxList);
-                            return retError;
+                            return LSBE_NO_MEM;
                         }
                         joblist[numJobs++] = meta;
                     }
                 }
             } else if (checkQmbdShmJgrpMatch(jobInfoReq, job, allqueues,
                                              allusers, allhosts, uGrp, idxList)) {
-                retError = ensureJobListCapacity((void ***)&joblist, numJobs,
-                                                 &arraysize, JOB_TYPE_METADATA);
-                if (retError != LSBE_NO_ERROR) {
-                    FREEUP(joblist);
+                joblist = growJobList(joblist, numJobs, &arraysize);
+                if (!joblist) {
                     freeIdxList(idxList);
-                    return retError;
+                    return LSBE_NO_MEM;
                 }
                 joblist[numJobs++] = job;
             }
@@ -821,33 +809,62 @@ selectQmbdShmSyncJgrps(struct jobInfoReq *jobInfoReq,
     return LSBE_NO_JOB;
 }
 
-/*
- * Write the serialized SHM XDR payload for one selected metadata entry.
- * @param[in] chfd: Client channel descriptor.
- * @param[in] jobMeta: Selected SHM metadata entry.
- * @return: 0 on success, -1 on write failure.
- */
-int
-chanWriteQmbdShmJobXdr(int chfd, struct jobMetaData *jobMeta)
+/* Reader registration keeps both spans valid until the qmbd exits. */
+struct shmJobSpans {
+    char *first, *second;
+    int firstLen, secondLen;
+};
+
+static int
+getShmJobSpans(const struct jobMetaData *meta, struct shmJobSpans *spans)
 {
-    int res, len;
+    struct bufferQueue *ring = shm ? shm->xdrBuffer : NULL;
+    if (!ring || !meta || meta->xdrLen < (int)LSF_HEADER_LEN ||
+        meta->xdrLen > ring->capacity || meta->xdrOffset < 0 ||
+        meta->xdrOffset >= ring->capacity)
+        return -1;
+    spans->first = ring->buff + meta->xdrOffset;
+    spans->firstLen = MIN(meta->xdrLen, ring->capacity - meta->xdrOffset);
+    spans->second = ring->buff;
+    spans->secondLen = meta->xdrLen - spans->firstLen;
+    return 0;
+}
 
-    if (shm == NULL || jobMeta == NULL)
+int
+chanWriteQmbdShmJobXdr(int chfd, struct jobMetaData *meta, int remain)
+{
+    struct shmJobSpans spans;
+    struct LSFHeader hdr;
+    char header[LSF_HEADER_LEN];
+    int first, second;
+    XDR xdrs;
+    bool_t ok;
+
+    if (getShmJobSpans(meta, &spans) < 0)
+        return -1;
+    /* Patch only the header; the body may straddle the ring boundary. */
+    first = MIN(spans.firstLen, (int)sizeof(header));
+    second = sizeof(header) - first;
+    memcpy(header, spans.first, first);
+    memcpy(header + first, spans.second, second);
+    xdrmem_create(&xdrs, header, sizeof(header), XDR_DECODE);
+    ok = xdr_LSFHeader(&xdrs, &hdr);
+    xdr_destroy(&xdrs);
+    if (!ok || hdr.length != meta->xdrLen - sizeof(header))
+        return -1;
+    hdr.reserved = MIN(remain, USHRT_MAX);
+    if (!xdr_packLSFHeader(header, &hdr) ||
+        chanWriteNonBlock_(chfd, header, sizeof(header), DEF_WRITE_TIMEOUT) != sizeof(header))
         return -1;
 
-    len = jobMeta->xdrLen;
-    res = jobMeta->xdrOffset + jobMeta->xdrLen - shm->xdrBuffer->capacity;
-    if (res > 0)
-        len -= res;
-
-    if (chanWriteNonBlock_(chfd, &shm->xdrBuffer->buff[0] + jobMeta->xdrOffset,
-                           len, DEF_WRITE_TIMEOUT) != len)
+    spans.firstLen -= first;
+    spans.secondLen -= second;
+    if (spans.firstLen && chanWriteNonBlock_(chfd, spans.first + first, spans.firstLen,
+                                              DEF_WRITE_TIMEOUT) != spans.firstLen)
         return -1;
-    if (res > 0
-        && chanWriteNonBlock_(chfd, (&shm->xdrBuffer->buff[0]), res,
-                              DEF_WRITE_TIMEOUT) != res)
+    if (spans.secondLen && chanWriteNonBlock_(chfd, spans.second + second, spans.secondLen,
+                                               DEF_WRITE_TIMEOUT) != spans.secondLen)
         return -1;
-
     return 0;
 }
 
@@ -977,4 +994,33 @@ static long long
 getBufferUsedBytes(struct bufferQueue *queue)
 {
     return (queue->tail - queue->head + queue->capacity) % queue->capacity;
+}
+
+/* xdrmem requires a contiguous input stream for the compact projection. */
+int
+chanWriteQmbdShmJobOutput(int chfd, struct jobMetaData *meta, int remain,
+                          const struct output_schema *schema)
+{
+    struct shmJobSpans spans;
+    char *joined = NULL, *output = NULL;
+    int length, result = -1;
+
+    if (getShmJobSpans(meta, &spans) < 0)
+        return sendJobOutputError(chfd, XDR_REPLY_INVALID);
+    if (spans.secondLen) {
+        joined = malloc(meta->xdrLen);
+        if (!joined)
+            return sendJobOutputError(chfd, XDR_REPLY_NO_MEMORY);
+        memcpy(joined, spans.first, spans.firstLen);
+        memcpy(joined + spans.firstLen, spans.second, spans.secondLen);
+    }
+    length = transcodeJobOutput(joined ? joined : spans.first, meta->xdrLen,
+                                remain, &output, schema);
+    free(joined);
+    if (length < 0)
+        return sendJobOutputError(chfd, length);
+    if (chanWriteNonBlock_(chfd, output, length, DEF_WRITE_TIMEOUT) == length)
+        result = 0;
+    free(output);
+    return result;
 }
