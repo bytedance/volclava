@@ -586,16 +586,16 @@ infoReq(XDR *xdrs, struct sockaddr_in *from, struct LSFHeader *reqHdr, int s)
     /* Old LIM ignores the optional probe and returns ordinary INFO. New
      * clients only need this header to negotiate the typed output opcode. */
     if (reqHdr->length == 4) {
-        int capability = 0;
+        int probe = 0;
         char capabilityReply[LSF_HEADER_LEN];
-        if (!xdr_int(xdrs, &capability) || capability != LIM_OUTPUT_PROBE) {
+        if (!xdr_int(xdrs, &probe) || probe != LIM_OUTPUT_NEGOTIATE_PROBE) {
             errorBack(from, reqHdr, LIME_BAD_DATA, s);
             return;
         }
         initLSFHeader_(&replyHdr);
         replyHdr.opCode = LIME_NO_ERR;
         replyHdr.refCode = reqHdr->refCode;
-        replyHdr.reserved = LIM_OUTPUT_CAPABILITY;
+        replyHdr.reserved = LIM_OUTPUT_NEGOTIATE_SCHEMA;
         xdrmem_create(&xdrs2, capabilityReply, sizeof(capabilityReply), XDR_ENCODE);
         if (xdr_encodeMsg(&xdrs2, NULL, &replyHdr, NULL, 0, NULL)) {
             if (s < 0)

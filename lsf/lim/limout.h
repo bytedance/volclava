@@ -50,9 +50,11 @@ struct jobXfer {
     struct placeInfo *placeInfo;
 };
 
-/* Keep the probe recognizable to mask-protocol peers during negotiation. */
-#define LIM_OUTPUT_PROBE 0x4f31
-#define LIM_OUTPUT_CAPABILITY 0x4f32 /* 'O','2', fits unsigned short replyHdr.reserved */
+/* Negotiation values for LIM_GET_INFO probe payload and LSFHeader.reserved. */
+enum limOutputNegotiate {
+    LIM_OUTPUT_NEGOTIATE_PROBE  = 1,
+    LIM_OUTPUT_NEGOTIATE_SCHEMA = 2
+};
 
 enum limReqCode {
     LIM_PLACEMENT     = 1,

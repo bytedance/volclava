@@ -647,14 +647,14 @@ ls_gethostinfo_fmt(char *resReq, int *numhosts, char **hostlist,
     }
 
     if (schema) {
-        int capability = LIM_OUTPUT_PROBE;
+        int probe = LIM_OUTPUT_NEGOTIATE_PROBE;
 
         /* Older LIM TCP dispatchers silently drop unknown opcodes. */
-        cc = callLim_(LIM_GET_INFO, &capability, xdr_int, NULL, NULL,
+        cc = callLim_(LIM_GET_INFO, &probe, xdr_int, NULL, NULL,
                       NULL, _USE_TCP_, &replyHeader);
         if (cc < 0)
             goto hostOutputDone;
-        if (replyHeader.reserved != LIM_OUTPUT_CAPABILITY) {
+        if (replyHeader.reserved != LIM_OUTPUT_NEGOTIATE_SCHEMA) {
             lserrno = LSE_PROTOC_LIM;
             cc = -1;
             goto hostOutputDone;
