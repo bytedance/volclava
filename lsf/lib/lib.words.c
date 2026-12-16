@@ -17,6 +17,8 @@
  */
 #include "lib.h"
 #include "lproto.h"
+#include <fcntl.h>
+#include <unistd.h>
 
 char *
 getNextLine_(FILE *fp, int confFormat)
@@ -380,6 +382,194 @@ getTotalLine(char *filepath)
     }
     fclose(file);
     return lineNum;
+}
+
+/* Default read() chunk size when bufSize is 0. */
+#define LS_BUFLINE_DEF_BUF_SZ  (64 * 1024)
+
+/* mbatchd execs while a reader is open; keep the fd out of children. */
+#ifdef O_CLOEXEC
+#define LS_O_CLOEXEC    O_CLOEXEC
+#else
+#define LS_O_CLOEXEC    0
+#endif
+
+/* Fold a line as getNextLineD_() does: isspace() becomes ' ', trailing
+ * spaces are dropped.  Callers hand the line to the same parsers. */
+static void
+buflineFold(char *line, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+        if (isspace((unsigned char) line[i]))
+            line[i] = ' ';
+    }
+
+    while (len > 0 && line[len - 1] == ' ')
+        len--;
+
+    line[len] = '\0';
+}
+
+/********************************************************************************
+ * ls_openbufline
+ * Description：
+ *     Open a file read-only (O_RDONLY) and return a handle for reading
+ *     it line by line with big read() chunks.
+ *
+ * Input:
+ *     path    [in] file to open
+ *     bufSize [in] read() chunk size in bytes; 0 means the default
+ *                  (LS_BUFLINE_DEF_BUF_SZ); longer lines are handled by
+ *                  growing the buffer on demand
+ *
+ * Return:
+ *     Reader handle on success; NULL on failure (errno from
+ *     open()/malloc()).
+ ********************************************************************************/
+struct fdHandler *
+ls_openbufline(const char *path, size_t bufSize)
+{
+    struct fdHandler *rd;
+    int fd;
+
+    if (bufSize == 0)
+        bufSize = LS_BUFLINE_DEF_BUF_SZ;
+
+    if ((fd = open(path, O_RDONLY | LS_O_CLOEXEC)) < 0)
+        return NULL;
+
+    if ((rd = calloc(1, sizeof(struct fdHandler))) == NULL) {
+        close(fd);
+        return NULL;
+    }
+
+    /* one extra byte so the last line can always be NUL-terminated */
+    if ((rd->buf = malloc(bufSize + 1)) == NULL) {
+        close(fd);
+        free(rd);
+        return NULL;
+    }
+
+    rd->fd = fd;
+    rd->bufSize = bufSize;
+
+    return rd;
+}
+
+/********************************************************************************
+ * ls_getbufline
+ * Description：
+ *     Return the next line of a file opened by ls_openbufline().  The
+ *     trailing '\n' is not part of the returned string.  The returned
+ *     pointer is valid until the next call on the same handle.
+ *
+ * Input:
+ *     rd [in/out] reader handle returned by ls_openbufline()
+ *
+ * Return:
+ *     Pointer to the next line; NULL at end of file or on failure
+ *     (rd->err holds errno on failure, 0 on clean EOF).  The line is
+ *     folded like getNextLineD_() folds it.
+ ********************************************************************************/
+char *
+ls_getbufline(struct fdHandler *rd)
+{
+    char    *line;
+    char    *nl;
+    char    *newbuf;
+    size_t   newSize;
+    ssize_t  nread;
+
+    if (rd == NULL || rd->fd < 0 || rd->err != 0)
+        return NULL;
+
+    for (;;) {
+
+        if (rd->scanOff < rd->dataLen) {
+            nl = memchr(rd->buf + rd->scanOff, '\n',
+                        rd->dataLen - rd->scanOff);
+            if (nl != NULL) {
+                line = rd->buf + rd->scanOff;
+                *nl = '\0';
+                rd->scanOff = (nl - rd->buf) + 1;
+                buflineFold(line, nl - line);
+                return line;
+            }
+        }
+
+        if (rd->eof) {
+            if (rd->scanOff < rd->dataLen) {
+                /* final line without a trailing '\n' */
+                line = rd->buf + rd->scanOff;
+                rd->buf[rd->dataLen] = '\0';
+                rd->scanOff = rd->dataLen;
+                buflineFold(line, rd->dataLen - (line - rd->buf));
+                return line;
+            }
+            return NULL;
+        }
+
+        /* No complete line in the buffer: compact the unparsed tail to
+         * the front so a line spanning two read() chunks is reassembled. */
+        if (rd->scanOff > 0) {
+            rd->dataLen -= rd->scanOff;
+            memmove(rd->buf, rd->buf + rd->scanOff, rd->dataLen);
+            rd->scanOff = 0;
+        }
+
+        /* Buffer full and still no '\n': the line is longer than the
+         * buffer (or the chunk size divides the file size exactly);
+         * grow the buffer and keep reading. */
+        if (rd->dataLen == rd->bufSize) {
+            newSize = rd->bufSize * 2;
+            if ((newbuf = realloc(rd->buf, newSize + 1)) == NULL) {
+                rd->err = ENOMEM;
+                return NULL;
+            }
+            rd->buf = newbuf;
+            rd->bufSize = newSize;
+        }
+
+        nread = read(rd->fd, rd->buf + rd->dataLen,
+                     rd->bufSize - rd->dataLen);
+        if (nread < 0) {
+            if (errno == EINTR)
+                continue;
+            rd->err = errno;
+            return NULL;
+        }
+        if (nread == 0)
+            rd->eof = TRUE;
+        else
+            rd->dataLen += nread;
+    }
+}
+
+/********************************************************************************
+ * ls_closebufline
+ * Description：
+ *     Close the file and free the buffer of a reader opened by
+ *     ls_openbufline().
+ *
+ * Input:
+ *     rd [in] reader handle; NULL is ignored
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+void
+ls_closebufline(struct fdHandler *rd)
+{
+    if (rd == NULL)
+        return;
+
+    if (rd->fd >= 0)
+        close(rd->fd);
+
+    free(rd->buf);
+    free(rd);
 }
 
 void
