@@ -100,7 +100,6 @@ static struct eventRec * lsbGetNextJobRecFromFile(FILE *, int *, int, \
 static int checkJobEventAndJobId(char *, int, int,  LS_LONG_INT *);
 static int getEventTypeAndKind(char *, int *);
 static void readEventRecord (char *, struct eventRec *);
-int lsb_readeventrecord(char *, struct eventRec *);
 #define   EVENT_JOB_RELATED     1
 #define   EVENT_NON_JOB_RELATED 0
 
@@ -116,47 +115,130 @@ struct eventRec*        lsb_getelogrec (struct eventLogHandle *, int *);
 void lsb_closeelog(struct eventLogHandle *);
 void   countLineNum(FILE *, long, int *);
 
-struct eventRec *lsb_geteventrec_ex(FILE *log_fp, int *LineNum,
-                                    char* usedLine);
 time_t lsb_getAcctFileTime(char * fileName);
 
-static struct eventRec *parseEventRecLine(char *, char *);
+static struct eventRec *parseEventRecLine(char *);
 static int buflineIsBlank(const char *);
+
+
+static __thread char   *qFieldBuf;
+static __thread size_t  qFieldLen;
+/* Growable per-thread scratch buffer for the quoted field being parsed.  The
+ * pointer it returns is valid only until the next call on the same thread, so
+ * callers must copy the field out (Just like copyQStr()/saveQStr() do). */
+static char *
+qFieldScratch(size_t need)
+{
+    size_t size;
+    char  *nb;
+
+    if (qFieldLen >= need)
+        return qFieldBuf;
+
+    size = qFieldLen ? qFieldLen : 256;
+    while (size < need) {
+        if (size > ((size_t) -1) / 2) {
+            size = need;
+            break;
+        }
+        size *= 2;
+    }
+
+    if ((nb = realloc(qFieldBuf, size)) == NULL)
+        return NULL;
+
+    qFieldBuf = nb;
+    qFieldLen = size;
+
+    return qFieldBuf;
+}
+
+/********************************************************************************
+ * qFieldParse
+ * Description：
+ *     Parse the quoted field ("...") at the start of line and store its content
+ *     (without the enclosing quotes, "" folded into one ") in the per-thread
+ *     scratch buffer.  The buffer is sized from the field itself, so callers do
+ *     not need to know the length of the rest of the line.
+ * Input:
+ *     line     [in] text to parse; anything before the first " is skipped
+ * Output:
+ *     field    [out] scratch buffer holding the content, NUL-terminated; valid
+ *                   until the next qFieldScratch() call on this thread
+ *     fieldLen [out] length of the content, not counting the terminating '\0'
+ * Return:
+ *     >=0  number of chars from line up to and including the closing quote,
+ *          the same value stripQStr() returns
+ *     -1   no quote found or the quote is not closed (LSBE_EVENT_FORMAT)
+ *     -2   failed to grow the scratch buffer (LSBE_NO_MEM)
+ ********************************************************************************/
+static int
+qFieldParse(char *line, char **field, size_t *fieldLen)
+{
+    char   *open, *close, *src, *dst;
+
+    for (open = line; *open != '"' && *open != '\0'; open++)
+        ;
+    if (*open == '\0')
+        return (-1);
+
+    /* Find the closing quote first: its position bounds the content length,
+     * so the scratch buffer only needs to be as large as this field. */
+    for (close = open + 1; *close != '\0'; close++) {
+        if (close[0] != '"')
+            continue;
+        if (close[1] == '"') {
+            close++;
+            continue;
+        }
+        break;
+    }
+    if (*close == '\0')
+        return (-1);
+
+    /* close - open is the number of chars between the quotes (more than the
+     * real content, since "" shrinks to ") plus room for the trailing '\0'. */
+    if ((*field = qFieldScratch((size_t)(close - open))) == NULL)
+        return (-2);
+
+    dst = *field;
+    for (src = open + 1; src < close; src++) {
+        if (src[0] == '"' && src[1] == '"')
+            src++;
+        *dst++ = *src;
+    }
+    *dst = '\0';
+    *fieldLen = (size_t)(dst - *field);
+
+    return (close - line + 1);
+}
 
 #define copyQStr(line, maxLen, nonNil, destStr)    {            \
         char *tmpLine;                                          \
+        size_t fieldLen;                                        \
         int ccount;                                             \
-        if ((tmpLine = (char *) malloc (strlen(line))) == NULL) \
+        if ((ccount = qFieldParse(line, &tmpLine, &fieldLen)) == -2)\
             return (LSBE_NO_MEM);                               \
-        if ((ccount = stripQStr(line, tmpLine)) < 0) {          \
-            FREEUP (tmpLine);                                   \
+        if (ccount < 0)                                         \
             return (LSBE_EVENT_FORMAT);                         \
-        }                                                       \
         line += ccount + 1;                                     \
-        if (strlen(tmpLine) >= maxLen                           \
-            || (nonNil && strlen(tmpLine)==0)) {                \
-            FREEUP (tmpLine);                                   \
+        if (fieldLen >= (maxLen)                                 \
+            || ((nonNil) && fieldLen == 0))                     \
             return (LSBE_EVENT_FORMAT);                         \
-        }                                                       \
-        strcpy(destStr, tmpLine);                               \
-        FREEUP (tmpLine);                                       \
+        memcpy(destStr, tmpLine, fieldLen + 1);                 \
     }
 
 #define saveQStr(line, destStr)  {                              \
         char *tmpLine;                                          \
+        size_t fieldLen;                                        \
         int ccount;                                             \
-        if ((tmpLine = (char *) malloc (strlen(line))) == NULL) \
+        if ((ccount = qFieldParse(line, &tmpLine, &fieldLen)) == -2)\
             return (LSBE_NO_MEM);                               \
-        if ((ccount = stripQStr(line, tmpLine)) < 0)  {         \
-            FREEUP (tmpLine);                                   \
+        if (ccount < 0)                                         \
             return (LSBE_EVENT_FORMAT);                         \
-        }                                                       \
         line += ccount + 1;                                     \
-        if ((destStr = putstr_(tmpLine)) == NULL)     {         \
-            FREEUP (tmpLine);                                   \
+        if ((destStr = putstr_(tmpLine)) == NULL)               \
             return (LSBE_NO_MEM);                               \
-        }                                                       \
-        FREEUP (tmpLine);                                       \
     }
 
 float version;
@@ -356,6 +438,10 @@ lsb_closeelog(struct eventLogHandle *eventLogHandle)
     }
 }
 
+/* parseEventRecLine() cost on the lsb_geteventrec_rd() path; reset and
+ * logged by mbatchd's init_log() */
+struct blockTiming parseEvtRecTiming = {"init_log/lsb_geteventrec_rd/parseEventRecLine", 0, 0.0};
+
 /* Return TRUE if the line contains nothing but isspace() characters.
  * getNextLineC_() silently skips such lines; keep the same behaviour in
  * the buffered reader path. */
@@ -373,11 +459,11 @@ buflineIsBlank(const char *line)
  * lsb_geteventrec_rd
  * Description：
  *     Buffered-reader version of lsb_geteventrec(): read the next event
- *     record from a reader opened by ls_openbufline(), skipping '#'
- *     comment and blank lines like lsb_geteventrec_ex() does.
+ *     record from a reader opened by ls_openbufline_(), skipping '#'
+ *     comment and blank lines like lsb_geteventrec() does.
  *
  * Input:
- *     rd      [in/out] reader handle returned by ls_openbufline()
+ *     rd      [in/out] reader handle returned by ls_openbufline_()
  *     LineNum [in/out] event record counter, incremented once per call
  *
  * Return:
@@ -390,6 +476,7 @@ lsb_geteventrec_rd(struct fdHandler *rd, int *LineNum)
 {
     static char fname[] = "lsb_geteventrec_rd";
     char *line;
+    struct eventRec *rec;
 
     if (LineNum != NULL)
         (*LineNum)++;
@@ -400,9 +487,9 @@ lsb_geteventrec_rd(struct fdHandler *rd, int *LineNum)
         return NULL;
     }
 
-    line = ls_getbufline(rd);
+    line = ls_getbufline_(rd);
     while (line != NULL && (line[0] == '#' || buflineIsBlank(line)))
-        line = ls_getbufline(rd);
+        line = ls_getbufline_(rd);
 
     if (line == NULL) {
         if (rd->err == ENOMEM) {
@@ -421,18 +508,13 @@ lsb_geteventrec_rd(struct fdHandler *rd, int *LineNum)
     if (logclass & LC_TRACE)
         ls_syslog(LOG_DEBUG2, "%s: line=%s", fname, line);
 
-    return parseEventRecLine(line, NULL);
+    BLOCK_TIMING_INC(1, &parseEvtRecTiming, 0, 1,
+                     rec = parseEventRecLine(line));
+    return rec;
 }
 
 struct eventRec *
 lsb_geteventrec(FILE *log_fp, int *LineNum)
-{
-    return lsb_geteventrec_ex(log_fp, LineNum, NULL);
-}
-
-
-struct eventRec *
-lsb_geteventrec_ex(FILE *log_fp, int *LineNum, char* usedLine)
 {
     static  char            fname[] = "lsb_geteventrec";
     char*                   line;
@@ -460,15 +542,15 @@ lsb_geteventrec_ex(FILE *log_fp, int *LineNum, char* usedLine)
     if (logclass & LC_TRACE)
         ls_syslog(LOG_DEBUG2, "%s: line=%s", fname, line);
 
-    return parseEventRecLine(line, usedLine);
+    return parseEventRecLine(line);
 }
 
-/* Common body of lsb_geteventrec_ex() and lsb_geteventrec_rd(): parse one
+/* Common body of lsb_geteventrec() and lsb_geteventrec_rd(): parse one
  * event line (with its leading comment lines already skipped) into a
- * struct eventRec.  The returned record is owned by this function: it is
- * freed and re-allocated on the next call, so callers must not keep it. */
+ * struct eventRec.  The returned record is owned by this function: its
+ * contents change on the next call, so callers must not keep it. */
 static struct eventRec *
-parseEventRecLine(char *line, char* usedLine)
+parseEventRecLine(char *line)
 {
     static  char            fname[] = "parseEventRecLine";
     int                     cc;
@@ -479,22 +561,20 @@ parseEventRecLine(char *line, char* usedLine)
     int                     eventKind;
     int tempTimeStamp;
 
-    if (logRec != NULL)  {
+    if (logRec != NULL) {
+        /* Must stay before readEventRecord(): it frees the previous
+         * record's strings, so logRec->type must still be the old type. */
         freeLogRec(logRec);
-        free(logRec);
+        logRec->type = -1;
+    } else {
+        logRec = (struct eventRec *) calloc (1, sizeof (struct eventRec));
+        if (logRec == NULL) {
+            lsberrno = LSBE_NO_MEM;
+            return NULL;
+        }
     }
 
-    logRec = (struct eventRec *) calloc (1, sizeof (struct eventRec));
-    if (logRec == NULL) {
-        lsberrno = LSBE_NO_MEM;
-        return NULL;
-    }
-
-    if (usedLine) {
-        strcpy(usedLine, line);
-    }
-
-    namebuf = (char *)calloc(1, strlen(line)+1);
+    namebuf = qFieldScratch(strlen(line) + 1);
     if (namebuf == NULL) {
         lsberrno = LSBE_NO_MEM;
         return (NULL);
@@ -505,7 +585,6 @@ parseEventRecLine(char *line, char* usedLine)
         || strlen(line) == ccount
         || strlen(namebuf) >= MAX_LSB_NAME_LEN) {
         lsberrno = LSBE_EVENT_FORMAT;
-        free(namebuf);
         return (NULL);
     }
 
@@ -516,21 +595,16 @@ parseEventRecLine(char *line, char* usedLine)
         || strlen(line) == ccount
         || strlen(namebuf) >= MAX_VERSION_LEN) {
         lsberrno = LSBE_EVENT_FORMAT;
-        free(namebuf);
         return (NULL);
     }
 
     strcpy(logRec->version, namebuf);
     if ((version = atof (logRec->version)) <=0.0) {
         lsberrno = LSBE_EVENT_FORMAT;
-        free(namebuf);
         return (NULL);
     }
 
     line += ccount + 1;
-
-
-    free(namebuf);
 
 
     cc = sscanf(line, "%d%n", &tempTimeStamp, &ccount);
@@ -564,30 +638,18 @@ freeLogRec(struct eventRec *logRec)
     switch (logRec->type) {
         case EVENT_JOB_NEW:
         case EVENT_JOB_MODIFY:
-            if (logRec->eventLog.jobNewLog.numAskedHosts) {
-                for (i=0; i<logRec->eventLog.jobNewLog.numAskedHosts; i++)
-                    free(logRec->eventLog.jobNewLog.askedHosts[i]);
-            }
-            if (logRec->eventLog.jobNewLog.askedHosts)
-                free(logRec->eventLog.jobNewLog.askedHosts);
-            if (logRec->eventLog.jobNewLog.nxf)
-                free(logRec->eventLog.jobNewLog.xf);
-            if (logRec->eventLog.jobNewLog.resReq)
-                free(logRec->eventLog.jobNewLog.resReq);
-            if (logRec->eventLog.jobNewLog.dependCond)
-                free(logRec->eventLog.jobNewLog.dependCond);
-            if (logRec->eventLog.jobNewLog.preExecCmd)
-                free(logRec->eventLog.jobNewLog.preExecCmd);
-            if (logRec->eventLog.jobNewLog.postExecCmd)
-                free(logRec->eventLog.jobNewLog.postExecCmd);
-            if (logRec->eventLog.jobNewLog.mailUser)
-                free(logRec->eventLog.jobNewLog.mailUser);
-            if (logRec->eventLog.jobNewLog.projectName)
-                free(logRec->eventLog.jobNewLog.projectName);
-            if (logRec->eventLog.jobNewLog.schedHostType)
-                free(logRec->eventLog.jobNewLog.schedHostType);
-            if (logRec->eventLog.jobNewLog.loginShell)
-                free(logRec->eventLog.jobNewLog.loginShell);
+            for (i = 0; i < logRec->eventLog.jobNewLog.numAskedHosts; i++)
+                FREEUP(logRec->eventLog.jobNewLog.askedHosts[i]);
+            FREEUP(logRec->eventLog.jobNewLog.askedHosts);
+            FREEUP(logRec->eventLog.jobNewLog.xf);
+            FREEUP(logRec->eventLog.jobNewLog.resReq);
+            FREEUP(logRec->eventLog.jobNewLog.dependCond);
+            FREEUP(logRec->eventLog.jobNewLog.preExecCmd);
+            FREEUP(logRec->eventLog.jobNewLog.postExecCmd);
+            FREEUP(logRec->eventLog.jobNewLog.mailUser);
+            FREEUP(logRec->eventLog.jobNewLog.projectName);
+            FREEUP(logRec->eventLog.jobNewLog.schedHostType);
+            FREEUP(logRec->eventLog.jobNewLog.loginShell);
             return;
         case EVENT_JOB_MODIFY2:
             FREEUP(logRec->eventLog.jobModLog.userName);
@@ -626,15 +688,12 @@ freeLogRec(struct eventRec *logRec)
 
         case EVENT_JOB_START:
         case EVENT_PRE_EXEC_START:
-            if (logRec->eventLog.jobStartLog.numExHosts) {
-                for (i=0; i<logRec->eventLog.jobStartLog.numExHosts; i++)
-                    free(logRec->eventLog.jobStartLog.execHosts[i]);
-            }
-            if (logRec->eventLog.jobStartLog.execHosts)
-                free(logRec->eventLog.jobStartLog.execHosts);
-            FREEUP (logRec->eventLog.jobStartLog.queuePreCmd);
-            FREEUP (logRec->eventLog.jobStartLog.queuePostCmd);
-            FREEUP (logRec->eventLog.jobStartLog.effeResReq);
+            for (i = 0; i < logRec->eventLog.jobStartLog.numExHosts; i++)
+                FREEUP(logRec->eventLog.jobStartLog.execHosts[i]);
+            FREEUP(logRec->eventLog.jobStartLog.execHosts);
+            FREEUP(logRec->eventLog.jobStartLog.queuePreCmd);
+            FREEUP(logRec->eventLog.jobStartLog.queuePostCmd);
+            FREEUP(logRec->eventLog.jobStartLog.effeResReq);
 
             return;
 
@@ -643,71 +702,58 @@ freeLogRec(struct eventRec *logRec)
 
         case EVENT_LOAD_INDEX:
             for (i = 0; i < logRec->eventLog.loadIndexLog.nIdx; i++)
-                free(logRec->eventLog.loadIndexLog.name[i]);
-            if (logRec->eventLog.loadIndexLog.nIdx)
-                free(logRec->eventLog.loadIndexLog.name);
+                FREEUP(logRec->eventLog.loadIndexLog.name[i]);
+            FREEUP(logRec->eventLog.loadIndexLog.name);
             return;
 
         case EVENT_MIG:
             for (i = 0; i < logRec->eventLog.migLog.numAskedHosts; i++)
-                free(logRec->eventLog.migLog.askedHosts[i]);
-            if (logRec->eventLog.migLog.numAskedHosts)
-                free(logRec->eventLog.migLog.askedHosts);
+                FREEUP(logRec->eventLog.migLog.askedHosts[i]);
+            FREEUP(logRec->eventLog.migLog.askedHosts);
             return;
 
         case EVENT_JOB_FINISH:
-            if (logRec->eventLog.jobFinishLog.resReq)
-                free(logRec->eventLog.jobFinishLog.resReq);
-            if (logRec->eventLog.jobFinishLog.dependCond)
-                free(logRec->eventLog.jobFinishLog.dependCond);
-            if (logRec->eventLog.jobFinishLog.preExecCmd)
-                free(logRec->eventLog.jobFinishLog.preExecCmd);
-            if (logRec->eventLog.jobFinishLog.postExecCmd)
-                free(logRec->eventLog.jobFinishLog.postExecCmd);
+            FREEUP(logRec->eventLog.jobFinishLog.resReq);
+            FREEUP(logRec->eventLog.jobFinishLog.dependCond);
+            FREEUP(logRec->eventLog.jobFinishLog.preExecCmd);
+            FREEUP(logRec->eventLog.jobFinishLog.postExecCmd);
 
-            if (logRec->eventLog.jobFinishLog.numAskedHosts) {
-                for (i=0; i<logRec->eventLog.jobFinishLog.numAskedHosts; i++)
-                    free(logRec->eventLog.jobFinishLog.askedHosts[i]);
-            }
-            if (logRec->eventLog.jobFinishLog.askedHosts)
-                free(logRec->eventLog.jobFinishLog.askedHosts);
+            for (i = 0; i < logRec->eventLog.jobFinishLog.numAskedHosts; i++)
+                FREEUP(logRec->eventLog.jobFinishLog.askedHosts[i]);
+            FREEUP(logRec->eventLog.jobFinishLog.askedHosts);
 
-            if (logRec->eventLog.jobFinishLog.numExHosts) {
-                for (i=0; i<logRec->eventLog.jobFinishLog.numExHosts; i++)
-                    free(logRec->eventLog.jobFinishLog.execHosts[i]);
-            }
-            if (logRec->eventLog.jobFinishLog.execHosts)
-                free(logRec->eventLog.jobFinishLog.execHosts);
-            if (logRec->eventLog.jobFinishLog.mailUser)
-                free(logRec->eventLog.jobFinishLog.mailUser);
-            if (logRec->eventLog.jobFinishLog.projectName)
-                free(logRec->eventLog.jobFinishLog.projectName);
-            if (logRec->eventLog.jobFinishLog.loginShell)
-                free(logRec->eventLog.jobFinishLog.loginShell);
+            for (i = 0; i < logRec->eventLog.jobFinishLog.numExHosts; i++)
+                FREEUP(logRec->eventLog.jobFinishLog.execHosts[i]);
+            FREEUP(logRec->eventLog.jobFinishLog.execHosts);
+            FREEUP(logRec->eventLog.jobFinishLog.mailUser);
+            FREEUP(logRec->eventLog.jobFinishLog.projectName);
+            FREEUP(logRec->eventLog.jobFinishLog.loginShell);
             return;
         case EVENT_JOB_SIGNAL:
-            free(logRec->eventLog.signalLog.signalSymbol);
+            FREEUP(logRec->eventLog.signalLog.signalSymbol);
             return;
         case EVENT_JOB_SIGACT:
             FREEUP(logRec->eventLog.sigactLog.signalSymbol);
             return;
         case EVENT_JOB_EXECUTE:
-            free(logRec->eventLog.jobExecuteLog.execCwd);
-            free(logRec->eventLog.jobExecuteLog.execHome);
-            free(logRec->eventLog.jobExecuteLog.execUsername);
+            FREEUP(logRec->eventLog.jobExecuteLog.execCwd);
+            FREEUP(logRec->eventLog.jobExecuteLog.execHome);
+            FREEUP(logRec->eventLog.jobExecuteLog.execUsername);
             return;
         case EVENT_JOB_MSG:
-            free(logRec->eventLog.jobMsgLog.src);
-            free(logRec->eventLog.jobMsgLog.dest);
-            free(logRec->eventLog.jobMsgLog.msg);
+            FREEUP(logRec->eventLog.jobMsgLog.src);
+            FREEUP(logRec->eventLog.jobMsgLog.dest);
+            FREEUP(logRec->eventLog.jobMsgLog.msg);
+            return;
+        case EVENT_JOB_MSG_ACK:
+            FREEUP(logRec->eventLog.jobMsgAckLog.src);
+            FREEUP(logRec->eventLog.jobMsgAckLog.dest);
+            FREEUP(logRec->eventLog.jobMsgAckLog.msg);
             return;
         case EVENT_JOB_FORCE:
-            for (i = 0; i < logRec->eventLog.jobForceRequestLog.numExecHosts; i++) {
-                if (logRec->eventLog.jobForceRequestLog.execHosts[i])
-                    free(logRec->eventLog.jobForceRequestLog.execHosts[i]);
-            }
-            if (logRec->eventLog.jobForceRequestLog.execHosts)
-                free(logRec->eventLog.jobForceRequestLog.execHosts);
+            for (i = 0; i < logRec->eventLog.jobForceRequestLog.numExecHosts; i++)
+                FREEUP(logRec->eventLog.jobForceRequestLog.execHosts[i]);
+            FREEUP(logRec->eventLog.jobForceRequestLog.execHosts);
             return;
         case EVENT_LOG_SWITCH:
             return;
@@ -3415,163 +3461,150 @@ getEventTypeAndKind(char *typeStr, int *eventKind)
     return(eventType);
 }
 
-
-
-int
-lsb_readeventrecord(char *line, struct eventRec *logRec)
-{
-    static  char            fname[] = "lsb_readeventrecord";
-    char                    etype[MAX_LSB_NAME_LEN];
-    char                    namebuf[MAXLINELEN];
-    int                     cc;
-    int                     ccount;
-    int                     eventKind;
-
-
-    if (logclass & LC_TRACE) {
-        ls_syslog(LOG_DEBUG2, "%s: Entering ...", fname);
-    }
-
-    if ( line == NULL || logRec == NULL ) {
-        ls_syslog(LOG_DEBUG2, "%s: line or logRec is NULL", fname);
-        return (-1);
-    }
-    memset((char *)logRec, 0, sizeof(struct eventRec));
-
-
-    if ((ccount = stripQStr(line, namebuf)) < 0
-        || strlen(namebuf) >= MAX_LSB_NAME_LEN) {
-        ls_syslog(LOG_DEBUG2, "%s: get event type fail", fname);
-        return (-1);
-    }
-    line += ccount + 1;
-    strcpy(etype, namebuf);
-
-
-    if ((ccount = stripQStr(line, namebuf)) < 0
-        || strlen(namebuf) >= MAX_VERSION_LEN) {
-        ls_syslog(LOG_DEBUG2, "%s: get event version fail", fname);
-        return (-1);
-    }
-    line += ccount + 1;
-    strcpy(logRec->version, namebuf);
-
-
-    cc = sscanf(line, "%d%n", (int *)&(logRec->eventTime), &ccount);
-    if (cc != 1) {
-        ls_syslog(LOG_DEBUG2, "%s: get event time stamp fail", fname);
-        return (-1);
-    }
-    line += ccount + 1;
-
-    if ((version = atof (logRec->version)) <=0.0) {
-        ls_syslog(LOG_DEBUG2, "%s: get event version error", fname);
-        return (-1);
-    }
-    if ((logRec->type = getEventTypeAndKind(etype, &eventKind)) == -1) {
-        ls_syslog(LOG_DEBUG2, "%s: get event time stamp error", fname);
-        return (-1);
-    }
-
-
-    lsberrno = LSBE_NO_ERROR;
-    readEventRecord(line, logRec);
-    if (lsberrno != LSBE_NO_ERROR) {
-        ls_syslog(LOG_DEBUG2, "%s: readEventRecord fail", fname);
-        return (-1);
-    }
-    return (0);
-
-}
-
 void
 readEventRecord (char *line, struct eventRec *logRec)
 {
 
+    /* Each case clears the union member its reader fills: the record is
+     * reused across calls and the readers rely on zeroed fields. */
     switch (logRec->type) {
         case EVENT_JOB_NEW:
         case EVENT_JOB_MODIFY:
+            memset(&(logRec->eventLog.jobNewLog), 0,
+                   sizeof(logRec->eventLog.jobNewLog));
             lsberrno = readJobNew(line, &(logRec->eventLog.jobNewLog));
             break;
         case EVENT_JOB_MODIFY2:
+            memset(&(logRec->eventLog.jobModLog), 0,
+                   sizeof(logRec->eventLog.jobModLog));
             lsberrno = readJobMod(line, &(logRec->eventLog.jobModLog));
             break;
         case EVENT_PRE_EXEC_START:
         case EVENT_JOB_START:
+            memset(&(logRec->eventLog.jobStartLog), 0,
+                   sizeof(logRec->eventLog.jobStartLog));
             lsberrno = readJobStart(line, &(logRec->eventLog.jobStartLog));
             break;
         case EVENT_JOB_START_ACCEPT:
+            memset(&(logRec->eventLog.jobStartAcceptLog), 0,
+                   sizeof(logRec->eventLog.jobStartAcceptLog));
             lsberrno = readJobStartAccept(line,
                                           &(logRec->eventLog.jobStartAcceptLog));
             break;
         case EVENT_JOB_STATUS:
+            memset(&(logRec->eventLog.jobStatusLog), 0,
+                   sizeof(logRec->eventLog.jobStatusLog));
             lsberrno = readJobStatus(line, &(logRec->eventLog.jobStatusLog));
             break;
         case EVENT_SBD_JOB_STATUS:
+            memset(&(logRec->eventLog.sbdJobStatusLog), 0,
+                   sizeof(logRec->eventLog.sbdJobStatusLog));
             lsberrno = readSbdJobStatus(line, &(logRec->eventLog.sbdJobStatusLog));
             break;
         case EVENT_JOB_SWITCH:
+            memset(&(logRec->eventLog.jobSwitchLog), 0,
+                   sizeof(logRec->eventLog.jobSwitchLog));
             lsberrno = readJobSwitch(line, &(logRec->eventLog.jobSwitchLog));
             break;
         case EVENT_JOB_MOVE:
+            memset(&(logRec->eventLog.jobMoveLog), 0,
+                   sizeof(logRec->eventLog.jobMoveLog));
             lsberrno = readJobMove(line, &(logRec->eventLog.jobMoveLog));
             break;
         case EVENT_QUEUE_CTRL:
+            memset(&(logRec->eventLog.queueCtrlLog), 0,
+                   sizeof(logRec->eventLog.queueCtrlLog));
             lsberrno = readQueueCtrl(line, &(logRec->eventLog.queueCtrlLog));
             break;
         case EVENT_HOST_CTRL:
+            memset(&(logRec->eventLog.hostCtrlLog), 0,
+                   sizeof(logRec->eventLog.hostCtrlLog));
             lsberrno = readHostCtrl(line, &(logRec->eventLog.hostCtrlLog));
             break;
         case EVENT_MBD_START:
+            memset(&(logRec->eventLog.mbdStartLog), 0,
+                   sizeof(logRec->eventLog.mbdStartLog));
             lsberrno = readMbdStart(line, &(logRec->eventLog.mbdStartLog));
             break;
         case EVENT_MBD_DIE:
+            memset(&(logRec->eventLog.mbdDieLog), 0,
+                   sizeof(logRec->eventLog.mbdDieLog));
             lsberrno = readMbdDie (line, &(logRec->eventLog.mbdDieLog));
             break;
         case EVENT_MBD_UNFULFILL:
+            memset(&(logRec->eventLog.unfulfillLog), 0,
+                   sizeof(logRec->eventLog.unfulfillLog));
             lsberrno = readUnfulfill (line, &(logRec->eventLog.unfulfillLog));
             break;
         case EVENT_LOAD_INDEX:
+            memset(&(logRec->eventLog.loadIndexLog), 0,
+                   sizeof(logRec->eventLog.loadIndexLog));
             lsberrno = readLoadIndex (line, &(logRec->eventLog.loadIndexLog));
             break;
         case EVENT_JOB_FINISH:
+            memset(&(logRec->eventLog.jobFinishLog), 0,
+                   sizeof(logRec->eventLog.jobFinishLog));
             lsberrno = readJobFinish(line, &(logRec->eventLog.jobFinishLog),
                                      logRec->eventTime);
             break;
         case EVENT_CHKPNT:
+            memset(&(logRec->eventLog.chkpntLog), 0,
+                   sizeof(logRec->eventLog.chkpntLog));
             lsberrno = readChkpnt(line, &(logRec->eventLog.chkpntLog));
             break;
         case EVENT_MIG:
+            memset(&(logRec->eventLog.migLog), 0,
+                   sizeof(logRec->eventLog.migLog));
             lsberrno = readMig(line, &(logRec->eventLog.migLog));
             break;
         case EVENT_JOB_ATTR_SET:
+            memset(&(logRec->eventLog.jobAttrSetLog), 0,
+                   sizeof(logRec->eventLog.jobAttrSetLog));
             lsberrno = readJobAttrSet(line, &(logRec->eventLog.jobAttrSetLog));
             break;
         case EVENT_JOB_SIGNAL:
+            memset(&(logRec->eventLog.signalLog), 0,
+                   sizeof(logRec->eventLog.signalLog));
             lsberrno = readJobSignal(line, &(logRec->eventLog.signalLog));
             break;
         case EVENT_JOB_EXECUTE:
+            memset(&(logRec->eventLog.jobExecuteLog), 0,
+                   sizeof(logRec->eventLog.jobExecuteLog));
             lsberrno = readJobExecute(line, &(logRec->eventLog.jobExecuteLog));
             break;
         case EVENT_JOB_MSG:
+            memset(&(logRec->eventLog.jobMsgLog), 0,
+                   sizeof(logRec->eventLog.jobMsgLog));
             lsberrno = readJobMsg(line, &(logRec->eventLog.jobMsgLog));
             break;
         case EVENT_JOB_MSG_ACK:
+            memset(&(logRec->eventLog.jobMsgAckLog), 0,
+                   sizeof(logRec->eventLog.jobMsgAckLog));
             lsberrno = readJobMsgAck(line, &(logRec->eventLog.jobMsgAckLog));
             break;
         case EVENT_JOB_SIGACT:
+            memset(&(logRec->eventLog.sigactLog), 0,
+                   sizeof(logRec->eventLog.sigactLog));
             lsberrno = readJobSigAct(line, &(logRec->eventLog.sigactLog));
             break;
         case EVENT_JOB_REQUEUE:
+            memset(&(logRec->eventLog.jobRequeueLog), 0,
+                   sizeof(logRec->eventLog.jobRequeueLog));
             lsberrno = readJobRequeue(line, &(logRec->eventLog.jobRequeueLog));
             break;
         case EVENT_JOB_CLEAN:
+            memset(&(logRec->eventLog.jobCleanLog), 0,
+                   sizeof(logRec->eventLog.jobCleanLog));
             lsberrno = readJobClean(line, &(logRec->eventLog.jobCleanLog));
             break;
         case EVENT_JOB_FORCE:
+            memset(&(logRec->eventLog.jobForceRequestLog), 0,
+                   sizeof(logRec->eventLog.jobForceRequestLog));
             lsberrno = readJobForce(line, &(logRec->eventLog.jobForceRequestLog));
             break;
         case EVENT_LOG_SWITCH:
+            memset(&(logRec->eventLog.logSwitchLog), 0,
+                   sizeof(logRec->eventLog.logSwitchLog));
             lsberrno = readLogSwitch(line, &(logRec->eventLog.logSwitchLog));
             break;
     }

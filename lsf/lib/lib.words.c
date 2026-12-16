@@ -413,7 +413,7 @@ buflineFold(char *line, size_t len)
 }
 
 /********************************************************************************
- * ls_openbufline
+ * ls_openbufline_
  * Description：
  *     Open a file read-only (O_RDONLY) and return a handle for reading
  *     it line by line with big read() chunks.
@@ -429,7 +429,7 @@ buflineFold(char *line, size_t len)
  *     open()/malloc()).
  ********************************************************************************/
 struct fdHandler *
-ls_openbufline(const char *path, size_t bufSize)
+ls_openbufline_(const char *path, size_t bufSize)
 {
     struct fdHandler *rd;
     int fd;
@@ -459,14 +459,14 @@ ls_openbufline(const char *path, size_t bufSize)
 }
 
 /********************************************************************************
- * ls_getbufline
+ * ls_getbufline_
  * Description：
- *     Return the next line of a file opened by ls_openbufline().  The
+ *     Return the next line of a file opened by ls_openbufline_().  The
  *     trailing '\n' is not part of the returned string.  The returned
  *     pointer is valid until the next call on the same handle.
  *
  * Input:
- *     rd [in/out] reader handle returned by ls_openbufline()
+ *     rd [in/out] reader handle returned by ls_openbufline_()
  *
  * Return:
  *     Pointer to the next line; NULL at end of file or on failure
@@ -474,7 +474,7 @@ ls_openbufline(const char *path, size_t bufSize)
  *     folded like getNextLineD_() folds it.
  ********************************************************************************/
 char *
-ls_getbufline(struct fdHandler *rd)
+ls_getbufline_(struct fdHandler *rd)
 {
     char    *line;
     char    *nl;
@@ -548,10 +548,10 @@ ls_getbufline(struct fdHandler *rd)
 }
 
 /********************************************************************************
- * ls_closebufline
+ * ls_closebufline_
  * Description：
  *     Close the file and free the buffer of a reader opened by
- *     ls_openbufline().
+ *     ls_openbufline_().
  *
  * Input:
  *     rd [in] reader handle; NULL is ignored
@@ -560,7 +560,7 @@ ls_getbufline(struct fdHandler *rd)
  *     None
  ********************************************************************************/
 void
-ls_closebufline(struct fdHandler *rd)
+ls_closebufline_(struct fdHandler *rd)
 {
     if (rd == NULL)
         return;

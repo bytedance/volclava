@@ -311,6 +311,7 @@ static struct blockTiming acctTimeTbl[ATYPE_N] = {
     {"init_log/updRLAccount4Job", 0, 0.0},
 };
 
+extern struct blockTiming parseEvtRecTiming;
 
 static void    initHostCtrlTable(void);
 static void    destroyHostCtrlTable(void);
@@ -455,7 +456,7 @@ init_log(void)
      * + memchr) instead of a getc()-based FILE*: the replay is strictly
      * sequential and read-only (O_RDONLY, no lock), so it cannot disturb
      * the daemon's own "a+" writes to lsb.events once it starts running. */
-    logHandler = ls_openbufline(elogFname, 0);
+    logHandler = ls_openbufline_(elogFname, 0);
 
     chuser(batchId);
 
@@ -465,6 +466,7 @@ init_log(void)
     rpyTotal = 0.0;
     BLOCK_TIMING_INIT(replayTimeTbl, RTYPE_N);
     BLOCK_TIMING_INIT(acctTimeTbl, ATYPE_N);
+    BLOCK_TIMING_INIT(&parseEvtRecTiming, 1);
     if (logHandler != NULL) {
 
         if (lsberrno == LSBE_EOF)
@@ -477,7 +479,8 @@ init_log(void)
             if (logPtr == NULL) {
 
                 if (lsberrno != LSBE_EOF) {
-                    /* lsb_sysmsg() reads the global errno, not the read's */
+                    /* lsb_sysmsg() formats the global errno; the read
+                     * error is saved in logHandler->err */
                     if (lsberrno == LSBE_SYS_CALL && logHandler != NULL) {
                         ls_syslog(LOG_ERR, "\
 %s: Reading event file <%s> at line <%d>: read() failed, %s (errno %d, fd %d)",
@@ -501,14 +504,14 @@ init_log(void)
                         mbdDie(MASTER_MEM);
                     }
 
-                    /* do not serve on, or publish, a truncated log */
+                    /* mbatchd must not start from a truncated event log */
                     if (lsberrno == LSBE_SYS_CALL) {
-                        ls_closebufline(logHandler);
+                        ls_closebufline_(logHandler);
                         mbdDie(MASTER_FATAL);
                     }
 
                 } else {
-                    ls_closebufline(logHandler);
+                    ls_closebufline_(logHandler);
                     logHandler = NULL;
                 }
                 continue;
@@ -528,9 +531,10 @@ init_log(void)
         }
 
         if (logHandler)
-            ls_closebufline(logHandler);
+            ls_closebufline_(logHandler);
 
         TIMEVAL_MSG(0, "init_log/lsb_geteventrec_rd()", evtTotal, lineNum, "lines");
+        BLOCK_TIMING_LOG(1, &parseEvtRecTiming, 1, "lines");
         TIMEVAL_MSG(0, "init_log/replay_event()", rpyTotal, lineNum, "lines");
         BLOCK_TIMING_LOG(1, replayTimeTbl, RTYPE_N, "times");
 
@@ -2998,7 +3002,8 @@ writeBaselineEvents(struct fdHandler *logHandler, FILE *tmpfp, char *tmpfn, int 
 
         if ((logPtr = lsb_geteventrec_rd(logHandler, &lineNum)) == NULL) {
             if (lsberrno != LSBE_EOF) {
-                /* lsb_sysmsg() reads the global errno, not the read's */
+                /* lsb_sysmsg() formats the global errno; the read error
+                 * is saved in logHandler->err */
                 if (lsberrno == LSBE_SYS_CALL && logHandler != NULL) {
                     ls_syslog(LOG_ERR, "\
 %s: Reading event file <%s> at line <%d>: read() failed, %s (errno %d, fd %d)",
@@ -3017,7 +3022,7 @@ writeBaselineEvents(struct fdHandler *logHandler, FILE *tmpfp, char *tmpfn, int 
                     mbdDie(MASTER_MEM);
                 }
 
-                /* do not publish a truncated baseline */
+                /* never publish a baseline built from a truncated event log */
                 if (lsberrno == LSBE_SYS_CALL)
                     return -1;
 
@@ -3221,10 +3226,10 @@ switch_log(void)
         ls_syslog(LOG_ERR, I18N(6870,"%s: fchmod on %s failed: %m"), fname, tmpfn);/*catgets 6870 */
     }
 
-    logHandler = ls_openbufline(elogFname, 0);
+    logHandler = ls_openbufline_(elogFname, 0);
     if (logHandler == NULL) {
         chuser(batchId);
-        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline", elogFname);
+        ls_syslog(LOG_ERR, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline_", elogFname);
         FCLOSEUP(&tmpfp);
         goto exiterr;
     }
@@ -3238,7 +3243,7 @@ switch_log(void)
 
     if (writeBaselineEvents(logHandler, tmpfp, tmpfn, FALSE) < 0) {
         chuser(managerId);
-        ls_closebufline(logHandler);
+        ls_closebufline_(logHandler);
         FCLOSEUP(&tmpfp);
         unlink (tmpfn);
         chuser(batchId);
@@ -3247,7 +3252,7 @@ switch_log(void)
         goto exiterr;
     }
 
-    ls_closebufline(logHandler);
+    ls_closebufline_(logHandler);
 
     /* Step 4: history seek position = end of the baseline */
     chuser(managerId);
@@ -4607,8 +4612,8 @@ switchLogChildMain(void)
         switchChildAbort(TRUE);
     }
 
-    if ((logHandler = ls_openbufline(elogFname, 0)) == NULL) {
-        ls_syslog(LOG_DEBUG, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline", elogFname);
+    if ((logHandler = ls_openbufline_(elogFname, 0)) == NULL) {
+        ls_syslog(LOG_DEBUG, I18N_FUNC_S_FAIL_M, fname, "ls_openbufline_", elogFname);
         switchChildAbort(TRUE);
     }
 
@@ -4621,7 +4626,7 @@ switchLogChildMain(void)
         ls_syslog(LOG_DEBUG, I18N_FUNC_FAIL, fname, "writeBaselineEvents");
         switchChildAbort(FALSE);
     }
-    ls_closebufline(logHandler);
+    ls_closebufline_(logHandler);
 
     /* Step 3: the history position is the end of the baseline */
     pos = ftell(tmpfp);
