@@ -180,12 +180,16 @@ print_long(struct hostInfo *hostInfo)
 	sprintf(strbuf2,"%11s",hostInfo->hostModel);strbuf2[11]='\0';
 	sprintf(strbuf3,"%5.1f",hostInfo->cpuFactor);strbuf3[5]='\0';
 	printf("%-10s %11s %5s ",strbuf1,strbuf2,strbuf3);
-        if (hostInfo->maxCpus > 0)
-            printf("%5d %6d %5dM %5dM %5dM %6d %6s\n",
-                hostInfo->maxCpus, hostInfo->nDisks, hostInfo->maxMem,
-                hostInfo->maxSwap, hostInfo->maxTmp,
+        if (hostInfo->maxCpus > 0) {
+            char mem[16], swp[16], tmp[16];
+
+            fmtFieldValue_(hostInfo->maxMem, 5, mem);
+            fmtFieldValue_(hostInfo->maxSwap, 5, swp);
+            fmtFieldValue_(hostInfo->maxTmp, 5, tmp);
+            printf("%5d %6d %6s %6s %6s %6d %6s\n",
+                hostInfo->maxCpus, hostInfo->nDisks, mem, swp, tmp,
                 hostInfo->rexPriority, I18N_Yes);
-        else
+        } else
             printf("%5s %6s %6s %6s %6s %6d %6s\n",
                 "-", "-", "-", "-", "-", hostInfo->rexPriority,
 		I18N_Yes); /* catgets 1612  */
@@ -472,6 +476,7 @@ main(int argc, char **argv)
 
         for (i=0;i<numhosts;i++) {
             char *server;
+            char spaceBuf[16];
             int first;
 
             if (longformat) {
@@ -499,14 +504,16 @@ main(int argc, char **argv)
 	    else
                 printf("%5.5s", "-");
 
-	    if (hostinfo[i].maxMem > 0)
-	        printf(" %5dM",hostinfo[i].maxMem);
-	    else
+	    if (hostinfo[i].maxMem > 0) {
+                fmtFieldValue_(hostinfo[i].maxMem, 5, spaceBuf);
+                printf(" %6s", spaceBuf);
+            } else
 	        printf(" %6.6s", "-");
 
-            if (hostinfo[i].maxSwap > 0)
-	        printf(" %5dM",hostinfo[i].maxSwap);
-            else
+            if (hostinfo[i].maxSwap > 0) {
+                fmtFieldValue_(hostinfo[i].maxSwap, 5, spaceBuf);
+                printf(" %6s", spaceBuf);
+            } else
 	        printf(" %6.6s", "-");
 
             printf(" %6.6s", server);
