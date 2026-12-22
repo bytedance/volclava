@@ -196,6 +196,7 @@ extern void inithostsock_(void);
 extern int initenv_(struct config_param *, char *);
 extern char *lsTmpDir_;
 extern unitTypes unitForLimits;
+extern char *fmtFieldValue_(double valueMB, int numLen, char *buf);
 
 extern short getMasterCandidateNoByName_(char *);
 extern char *getMasterCandidateNameByNo_(short);
