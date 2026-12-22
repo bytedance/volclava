@@ -56,9 +56,6 @@ extern bool_t xdr_clusterInfoReq(XDR *,
 extern bool_t xdr_clusterInfoReply(XDR *,
                                    struct clusterInfoReply *,
                                    struct LSFHeader *);
-extern bool_t xdr_shortHInfo(XDR *,
-                             struct shortHInfo *, struct LSFHeader *,
-                             char *);
 extern bool_t xdr_shortCInfo(XDR *,
                              struct shortCInfo *,
                              struct LSFHeader *);
@@ -77,5 +74,6 @@ extern bool_t xdr_hostEntry(XDR *,
 extern bool_t xdr_hostName(XDR *,
                            char *,
                            struct LSFHeader *);
+extern bool_t xdr_o_limHostOutputReply(XDR *, struct hostInfoReply *, struct LSFHeader *);
 #endif
 

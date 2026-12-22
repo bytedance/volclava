@@ -150,6 +150,7 @@ processMsg(int chanfd)
     switch(hdr.opCode) {
 
         case LIM_LOAD_REQ:
+        case LIM_HOST_OUTPUT:
         case LIM_GET_HOSTINFO:
         case LIM_PLACEMENT:
         case LIM_GET_RESOUINFO:
@@ -195,91 +196,66 @@ processMsg(int chanfd)
 static void
 clientReq(XDR *xdrs, struct LSFHeader *hdr, int chfd)
 {
-    struct decisionReq decisionRequest;
-    int oldpos, i;
+    pid_t pid = 0;
 
-    clientMap[chfd]->clientMasks = 0;
-
-    oldpos = XDR_GETPOS(xdrs);
-
-
-    if (! xdr_decisionReq(xdrs, &decisionRequest, hdr)) {
-        goto Reply1;
-    }
-
-    clientMap[chfd]->clientMasks = 0;
-    for (i = 1; i < decisionRequest.numPrefs; i++) {
-        if (!findHostInCluster(decisionRequest.preferredHosts[i])) {
-            clientMap[chfd]->clientMasks = 0;
-            break;
-        }
-    }
-
-    for(i = 0; i < decisionRequest.numPrefs; i++)
-        free(decisionRequest.preferredHosts[i]);
-    free(decisionRequest.preferredHosts);
-
-Reply1:
-
-    {
-        pid_t pid = 0;
-
-        if (! limParams[LIM_NO_FORK].paramValue) {
-            pid = fork();
-            if (pid < 0)  {
-                ls_syslog(LOG_ERR, "\
+    if (! limParams[LIM_NO_FORK].paramValue) {
+        pid = fork();
+        if (pid < 0)  {
+            ls_syslog(LOG_ERR, "\
 %s: ohmygosh fork() failed %m", __func__);
-                return;
-            }
+            xdr_destroy(xdrs);
+            shutDownChan(chfd);
+            return;
         }
-
-        if (pid == 0) {
-            chanCloseEpoll();
-            if (! limParams[LIM_NO_FORK].paramValue)
-                chanClose_(limSock);
-
-            XDR_SETPOS(xdrs, oldpos);
-            io_block_(chanSock_(chfd));
-
-            switch(hdr->opCode) {
-                case LIM_GET_HOSTINFO:
-                    hostInfoReq(xdrs,
-                                clientMap[chfd]->fromHost,
-                                &clientMap[chfd]->from,
-                                hdr,
-                                chfd);
-                    break;
-                case LIM_GET_RESOUINFO:
-                    resourceInfoReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
-                    break;
-                case LIM_LOAD_REQ:
-                    loadReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
-                    break;
-                case LIM_PLACEMENT:
-                    placeReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
-                    break;
-                case LIM_GET_INFO:
-                    infoReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
-                default:
-                    break;
-            }
-
-            if (! limParams[LIM_NO_FORK].paramValue)
-                exit(0);
-        }
-        /* parent pid > 0 or LIM_NO_FORK
-         *
-         * Remember that in LSF the parent
-         * shuts down the connection with
-         * the client while the child is
-         * serving the request. This is not
-         * strictly necessary as we could let
-         * the child do its work and then wait
-         * for the client to exit.
-         */
-        xdr_destroy(xdrs);
-        shutDownChan(chfd);
     }
+
+    if (pid == 0) {
+        if (!limParams[LIM_NO_FORK].paramValue) {
+            chanCloseEpoll();
+            chanClose_(limSock);
+        }
+
+        io_block_(chanSock_(chfd));
+
+        switch(hdr->opCode) {
+            case LIM_HOST_OUTPUT:
+            case LIM_GET_HOSTINFO:
+                hostInfoReq(xdrs,
+                            clientMap[chfd]->fromHost,
+                            &clientMap[chfd]->from,
+                            hdr,
+                            chfd);
+                break;
+            case LIM_GET_RESOUINFO:
+                resourceInfoReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
+                break;
+            case LIM_LOAD_REQ:
+                loadReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
+                break;
+            case LIM_PLACEMENT:
+                placeReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
+                break;
+            case LIM_GET_INFO:
+                infoReq(xdrs, &clientMap[chfd]->from, hdr, chfd);
+            default:
+                break;
+        }
+
+        if (! limParams[LIM_NO_FORK].paramValue)
+            exit(0);
+    }
+    /* parent pid > 0 or LIM_NO_FORK
+     *
+     * Remember that in LSF the parent
+     * shuts down the connection with
+     * the client while the child is
+     * serving the request. This is not
+     * strictly necessary as we could let
+     * the child do its work and then wait
+     * for the client to exit.
+     */
+    xdr_destroy(xdrs);
+    shutDownChan(chfd);
 }
 
 static void

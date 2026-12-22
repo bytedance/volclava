@@ -600,6 +600,55 @@ ls_strcat(char *trustedBuffer, int bufferLength, char *strToAdd)
     return 0;
 }
 
+/********************************************************************************
+ * fmtFieldValue_
+ * Description：
+ *     Format a value in MB with a unit suffix M/G/T/P. The unit is the
+ *     largest one that keeps the value below 1024, so 2097152M is shown
+ *     as 2T and a value that rounds up to 1024 moves to the next unit.
+ *     An integral value is shown as an integer, otherwise with one decimal
+ *     digit if the numeric part fits in numLen characters, otherwise it
+ *     is rounded to an integer
+ *
+ * Input:
+ *     valueMB [in]: Value in MB
+ *     numLen  [in]: Max characters of the numeric part
+ *     buf     [in]: Buffer for the result, at least numLen + 2 bytes
+ *
+ * Return:
+ *     buf
+ ********************************************************************************/
+char *
+fmtFieldValue_(double valueMB, int numLen, char *buf)
+{
+    static char units[] = "MGTP";
+    char tmp[512];
+    double value = valueMB;
+    int unit, len;
+
+    if (value <= 0) {
+        strcpy(buf, "0M");
+        return(buf);
+    }
+    for (unit = 0; units[unit + 1] && value + 0.5 >= 1024; unit++)
+        value /= 1024;
+
+    sprintf(tmp, "%.1f", value);
+    len = strlen(tmp);
+    if (tmp[len-1] == '0') {
+        len -= 2;
+        if (len == 0)
+            strcpy(tmp, "0");
+        else
+            tmp[len] = '\0';
+    }
+    if (len > numLen)
+        sprintf(tmp, "%ld", (long)(value + 0.5));
+    sprintf(buf, "%s%c", tmp, units[unit]);
+    return(buf);
+
+}
+
 /* Every even has a header like that:
  * EVENT_TYPE openlavaversion unixtime
  */

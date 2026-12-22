@@ -50,6 +50,7 @@
 #define DEF_PRE_EXEC_DELAY    -1
 #define DEF_EADMIN_TRIGGER_DURATION  1
 #define DEF_EADMIN_TRIGGER_INTERVAL  0
+#define DEF_MIN_SWITCH_PERIOD        600
 
 /* Global MBD job lists
  */
@@ -1014,6 +1015,7 @@ extern float                  clsDecay;
 extern int                    detectIdleJobAfter;
 extern int                    eadminTriggerDuration;
 extern int                    eadminTriggerInterval;
+extern int                    minSwitchPeriod;
 
 
 extern int                    numofqueues;
@@ -1081,7 +1083,7 @@ extern int                     fastUpdHostInfo;
 extern void                 pollSbatchds(int);
 extern void                 hStatChange(struct hData *, int status);
 extern int                  checkHosts(struct infoReq*,
-                                       struct hostDataReply *);
+                                       struct hostDataReply *, int);
 extern struct hData *       getHostData(char *host);
 extern struct hData *       getHostData2(char *host);
 extern float *              getHostFactor (char *host);
@@ -1148,6 +1150,7 @@ extern int                  newJob(struct submitReq *,
 extern int                  chkAskedHosts(int, char **, int, int *,
                                           struct askedHost **,
                                           int *, int *, int);
+extern void *growJobList(void *, int, int *);
 extern int                  selectJobs(struct jobInfoReq *,
                                       struct jData ***, int *);
 extern int                  signalJob(struct signalReq *, struct lsfAuth *);
@@ -1307,6 +1310,8 @@ extern int                  do_hostInfoReq(XDR *, int, struct sockaddr_in *,
 extern int                  do_jobPeekReq(XDR *, int, struct sockaddr_in *,
                                           char *, struct LSFHeader *,
                                           struct lsfAuth *);
+extern int                  do_outputReq(XDR *, int, struct sockaddr_in *,
+                                            struct LSFHeader *, int);
 extern int                  do_jobInfoReq(XDR *, int, struct sockaddr_in *,
                                           struct LSFHeader *, int);
 extern int                  do_queueInfoReq(XDR *, int, struct sockaddr_in *,
@@ -1504,6 +1509,11 @@ extern void                 replay_requeuejob(struct jData *);
 extern int                  init_log(void);
 extern void                 switchELog(void);
 extern int                  switch_log(void);
+extern void                 switchLogChildReaped(pid_t, int);
+extern void                 switchLogCheckChild(void);
+extern int                  switchLogChildRunning(void);
+extern void                 switchLogKillChild(void);
+extern int                  mbdCreateThread(pthread_t *, void *(*)(void *), void *);
 extern void                 checkAcctLog(void);
 extern int                  switchAcctLog(void);
 extern void                 logJobInfo(struct submitReq *, struct jData *,

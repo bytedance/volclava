@@ -20,6 +20,8 @@
 #ifndef LIMOUT_H
 #define LIMOUT_H
 
+#include "../intlib/outwire.h"
+
 #include "../lib/lib.hdr.h"
 
 enum ofWhat {OF_ANY, OF_HOSTS, OF_TYPE};
@@ -34,6 +36,7 @@ struct decisionReq {
     char      resReq[MAXLINELEN];
     int       numPrefs;
     char      **preferredHosts;
+    struct output_schema schema;
 };
 
 struct placeReply {
@@ -45,6 +48,12 @@ struct jobXfer {
     int  numHosts;
     char resReq[MAXLINELEN];
     struct placeInfo *placeInfo;
+};
+
+/* Negotiation values for LIM_GET_INFO probe payload and LSFHeader.reserved. */
+enum limOutputNegotiate {
+    LIM_OUTPUT_NEGOTIATE_PROBE  = 1,
+    LIM_OUTPUT_NEGOTIATE_SCHEMA = 2
 };
 
 enum limReqCode {
@@ -65,6 +74,7 @@ enum limReqCode {
     LIM_RM_HOST       = 15,
     LIM_GET_MASTINFO2 = 16,
     LIM_SHOWCONF      = 17,
+    LIM_HOST_OUTPUT   = 19, /* 18 used the mask-based format. */
 
 #define FIRST_LIM_PRIV	LIM_REBOOT
     LIM_REBOOT        = 50,
@@ -111,7 +121,8 @@ enum limReplyCode {
     LIME_BAD_RESOURCE     = 23,
     LIME_NO_RESOURCE      = 24,
     LIME_KWN_MIGRANT      = 25,
-    LIME_UNKWN_BATCH_RNAME      = 26
+    LIME_UNKWN_BATCH_RNAME      = 26,
+    LIME_REPLY_TOO_LARGE  = 27
 };
 
 struct loadReply {
@@ -156,6 +167,7 @@ struct shortLsInfo {
 };
 
 struct hostInfoReply {
+    struct output_schema schema;
     int    nHost;
     int    nIndex;
     struct shortLsInfo *shortLsInfo;

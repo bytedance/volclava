@@ -2117,6 +2117,7 @@ writeChkLog(char *fn, char *chkpntDir, struct jobCard *jp, struct hostent *fromH
     logPtr.eventTime = jp->jobSpecs.startTime;
     jobStartLog->queuePreCmd = jp->jobSpecs.preCmd;
     jobStartLog->queuePostCmd = jp->jobSpecs.postCmd;
+    jobStartLog->effeResReq = NULL;
 
     // sbd does not have mbd's job flag, set it as zero.
     jobStartLog->jFlags = 0;

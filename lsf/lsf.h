@@ -695,7 +695,9 @@ struct hostEntryLog {
 #define LSE_HOST_EXIST          98
 #define LSE_EPOLL_SYS           99
 #define LSE_POLL_SYS           100
-#define LSE_NERR               101
+#define LSE_REPLY_TOO_LARGE    101
+#define LSE_OUTPUT_FIELDS      102
+#define LSE_NERR               103
 
 #define LSE_ISBAD_RESREQ(s)     (((s) == LSE_BAD_EXP)                   \
                                  || ((s) == LSE_UNKWN_RESNAME)          \
@@ -759,6 +761,22 @@ struct hostEntryLog {
             val = 0.0;                                            \
         }                                                       \
     }
+
+#define TIMEVAL_ZERO(total) {total=0.0}
+#define TIMEVAL_INC(level,total,val)                            \
+    {                                                           \
+        if (timinglevel > level) {                              \
+            total += val;                                       \
+        }                                                       \
+    }
+
+#define TIMEVAL_MSG(level, name, value, count, msg)            \
+    {                                                          \
+        if (timinglevel > level) {                             \
+            ls_syslog(LOG_INFO,"L%d %s rtime %.2f ms, count %d %s",level,name,value,count,msg);   \
+        }                                                     \
+    }
+
 
 #define LC_SCHED    0x00000001
 #define LC_EXEC     0x00000002

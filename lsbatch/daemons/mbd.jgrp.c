@@ -33,7 +33,7 @@
 struct jgTreeNode *groupRoot;
 
 struct jgrpInfo {
-    struct nodeList  *jgrpList;
+    struct jData **jgrpList;
     int    numNodes;
     int    arraySize;
     char   jobName[MAX_CMD_DESC_LEN];
@@ -48,7 +48,7 @@ static void       printCounts(struct jgTreeNode *, FILE *);
 static int        printNode(struct jgTreeNode *, FILE *);
 static void       freeTreeNode(struct jgTreeNode *);
 static int        skipJgrpByReq (int, int);
-static int        storeToJgrpList(void *, struct jgrpInfo *, int);
+static int        storeToJgrpList(struct jData *, struct jgrpInfo *);
 static int        makeTreeNodeList(struct jgTreeNode *, struct jobInfoReq *,
                                         struct jgrpInfo *);
 static void       treeObserverEvalDep(TREE_OBSERVER_T *, void *, enum treeEventType);
@@ -60,14 +60,11 @@ static int isSelected ( struct jobInfoReq *,
                         struct jgrpInfo *
                         );
 static int makeJgrpInfo(struct jgTreeNode *, char *, struct jobInfoReq *, struct jgrpInfo *);
-extern int ensureJobListCapacity(void ***joblist, int numJobs, int *arraysize, int type);
 char treeFile[48];
 LIST_T *treeObserverList;
 TREE_OBSERVER_T *treeObserverDep;
 
 extern float version;
-
-#define DEFAULT_LISTSIZE    200
 
 void
 treeInit()
@@ -222,17 +219,16 @@ treeInsertChild(struct jgTreeNode *parent, struct jgTreeNode *child)
     if (!child)
         return(parent);
 
-    if (parent->child) {
-        parent->child = treeLinkSibling(parent->child, child);
-    } else
-        parent->child = child;
+    for (nPtr = child; nPtr->right; nPtr = nPtr->right)
+        nPtr->parent = parent;
+    nPtr->parent = parent;
 
-    nPtr=child;
-    do {
-        nPtr->parent=parent;
-        nPtr=nPtr->right;
-       }
-    while (nPtr != NULL);
+    /* insert at head of the child list to keep insertion O(1) */
+    nPtr->right = parent->child;
+    if (parent->child)
+        parent->child->left = nPtr;
+    child->left = NULL;
+    parent->child = child;
 
     if (child->nodeType == JGRP_NODE_JOB)
         updJgrpCountByJStatus(JOB_DATA(child), JOB_STAT_NULL,
@@ -244,22 +240,6 @@ treeInsertChild(struct jgTreeNode *parent, struct jgTreeNode *child)
     treeObserverInvoke((void *)child, TREE_EVENT_ADD);
     return(parent);
 }
-
-struct jgTreeNode *
-treeLinkSibling(struct jgTreeNode *sib1, struct jgTreeNode *sib2)
-{
-    struct jgTreeNode *nPtr;
-
-    if (!sib1)
-        return(sib2);
-    if (!sib2)
-        return(sib1);
-    for(nPtr=sib1; nPtr->right; nPtr=nPtr->right);
-    nPtr->right=sib2;
-    sib2->left=nPtr;
-    return(sib1);
-}
-
 
 void
 treeInsertLeft(struct jgTreeNode *node, struct jgTreeNode *subtree)
@@ -1116,7 +1096,7 @@ isJobOwner(struct lsfAuth *auth, struct jData *job)
 }
 
 int
-selectJgrps (struct jobInfoReq *jobInfoReq, void **jgList, int *listSize)
+selectJgrps (struct jobInfoReq *jobInfoReq, struct jData ***jgList, int *listSize)
 {
     struct jgTreeNode  *parent;
     int retError = 0;
@@ -1155,8 +1135,7 @@ selectJgrps (struct jobInfoReq *jobInfoReq, void **jgList, int *listSize)
             jp->nodeType != JGRP_NODE_ARRAY)
             goto ret;
 
-        if (!storeToJgrpList((void *)ARRAY_DATA(jp->jgrpNode)->jobArray,
-                        &jgrp, JGRP_NODE_JOB))
+        if (!storeToJgrpList(ARRAY_DATA(jp->jgrpNode)->jobArray, &jgrp))
             return LSBE_NO_MEM;
         goto ret;
     }
@@ -1174,7 +1153,7 @@ selectJgrps (struct jobInfoReq *jobInfoReq, void **jgList, int *listSize)
         goto ret;
 ret:
     if (jgrp.numNodes > 0) {
-        *jgList =  (void *)jgrp.jgrpList;
+        *jgList = jgrp.jgrpList;
         *listSize = jgrp.numNodes;
         return(LSBE_NO_ERROR);
     } else {
@@ -1220,8 +1199,11 @@ makeTreeNodeList(struct jgTreeNode *parent,
     if (!parent)
         return (LSBE_NO_ERROR);
 
+    /* head-insertion keeps the child chain newest-first; walk it from
+     * the tail backwards so jobs come out in submission order */
+    for (nPtr = parent->child; nPtr && nPtr->right; nPtr = nPtr->right);
 
-    for (nPtr = parent->child; nPtr; nPtr = nPtr->right){
+    for (; nPtr; nPtr = nPtr->left){
         if (strlen(jgrp->jobName) && !matchName(jgrp->jobName, nPtr->name))
             continue;
          switch (nPtr->nodeType) {
@@ -1230,17 +1212,14 @@ makeTreeNodeList(struct jgTreeNode *parent,
                   if (jobInfoReq->options & JGRP_ARRAY_INFO) {
                      if (isSelected(jobInfoReq, ARRAY_DATA(nPtr)->jobArray,
                                                                 jgrp)
-                          && (!storeToJgrpList(
-                              (void *)ARRAY_DATA(nPtr)->jobArray,
-                              jgrp, JGRP_NODE_JOB)))
+                          && (!storeToJgrpList(ARRAY_DATA(nPtr)->jobArray, jgrp)))
                           return LSBE_NO_MEM;
                   }
                   else {
                       jpbw = ARRAY_DATA(nPtr)->jobArray->nextJob;
                       for ( ; jpbw; jpbw = jpbw->nextJob) {
                          if (isSelected(jobInfoReq, jpbw, jgrp)) {
-                             if (!storeToJgrpList((void *)jpbw, jgrp,
-                                                                JGRP_NODE_JOB))
+                             if (!storeToJgrpList(jpbw, jgrp))
                                  return LSBE_NO_MEM;
                          }
                      }
@@ -1255,7 +1234,7 @@ makeTreeNodeList(struct jgTreeNode *parent,
 
                  jpbw = JOB_DATA(nPtr);
                  if (isSelected(jobInfoReq, jpbw, jgrp)) {
-                     if (!storeToJgrpList((void *)jpbw, jgrp, JGRP_NODE_JOB))
+                     if (!storeToJgrpList(jpbw, jgrp))
                          return LSBE_NO_MEM;
                  }
                  break;
@@ -1362,34 +1341,13 @@ isSelected(struct jobInfoReq *jobInfoReq, struct jData *jpbw,
 }
 
 static int
-storeToJgrpList(void *ptr, struct jgrpInfo *jgrp, int type)
+storeToJgrpList(struct jData *job, struct jgrpInfo *jgrp)
 {
-    if (jgrp->arraySize == 0) {
-        jgrp->arraySize = DEFAULT_LISTSIZE;
-        jgrp->jgrpList = (struct  nodeList*)
-                  calloc (jgrp->arraySize, sizeof (struct  nodeList));
-        if (jgrp->jgrpList == NULL)
-               return FALSE;
-    }
-    if (jgrp->numNodes >= jgrp->arraySize) {
-
-        struct  nodeList *biglist;
-        jgrp->arraySize *= 2;
-        biglist = (struct  nodeList *) realloc((char *)jgrp->jgrpList,
-                        jgrp->arraySize * sizeof (struct  nodeList));
-        if (biglist == NULL) {
-            FREEUP(jgrp->jgrpList);
-            jgrp->numNodes = 0;
-            return FALSE;
-        }
-        jgrp->jgrpList = biglist;
-    }
-    jgrp->jgrpList[jgrp->numNodes].info = ptr;
-    if (type == JGRP_NODE_JOB)
-        jgrp->jgrpList[jgrp->numNodes++].isJData = TRUE;
-    else
-        jgrp->jgrpList[jgrp->numNodes++].isJData = FALSE;
-    return(TRUE);
+    jgrp->jgrpList = growJobList(jgrp->jgrpList, jgrp->numNodes, &jgrp->arraySize);
+    if (!jgrp->jgrpList)
+        return FALSE;
+    jgrp->jgrpList[jgrp->numNodes++] = job;
+    return TRUE;
 }
 
 char *

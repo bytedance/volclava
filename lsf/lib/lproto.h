@@ -196,6 +196,7 @@ extern void inithostsock_(void);
 extern int initenv_(struct config_param *, char *);
 extern char *lsTmpDir_;
 extern unitTypes unitForLimits;
+extern char *fmtFieldValue_(double valueMB, int numLen, char *buf);
 
 extern short getMasterCandidateNoByName_(char *);
 extern char *getMasterCandidateNameByNo_(short);
@@ -250,6 +251,10 @@ extern char *chDisplay_(char *);
 extern void initLSFHeader_(struct LSFHeader *);
 extern struct group *mygetgrnam( const char *name);
 extern void *myrealloc(void *ptr, size_t size);
+struct output_schema;
+struct hostInfo *ls_gethostinfo_fmt(char *, int *, char **, int, int,
+    const struct output_schema *);
+
 extern char *getNextToken(char **sp);
 extern int getValPair(char **resReq, int *val1, int *val2);
 extern char *my_getopt (int nargc, char **nargv, char *ostr, char **errMsg);
@@ -309,6 +314,27 @@ extern char *getNextLine_conf(struct lsConf *, int);
 extern char *nextline_(FILE *);
 extern void subNewLine_(char*);
 
+/********************************************************************************
+ * struct fdHandler
+ * Description：
+ *     Buffered line reader state used by ls_openbufline()/ls_getbufline()
+ *     (see lib.words.c).  buf holds one extra byte so the last line can
+ *     always be NUL-terminated.
+ ********************************************************************************/
+struct fdHandler {
+    int     fd;        /* read-only file descriptor of the file being read */
+    char   *buf;       /* line buffer; buf[bufSize] is reserved for the NUL byte */
+    size_t  bufSize;   /* usable capacity of buf (buf holds one extra byte) */
+    size_t  dataLen;   /* number of valid bytes currently in buf */
+    size_t  scanOff;   /* offset in buf where the next unparsed line starts */
+    int     eof;       /* TRUE once read() has returned 0 (end of file) */
+    int     err;       /* errno of the failed read()/realloc(); 0 if none */
+};
+
+extern struct fdHandler *ls_openbufline(const char *, size_t);
+extern char *ls_getbufline(struct fdHandler *);
+extern void ls_closebufline(struct fdHandler *);
+
 extern void doSkipSection(FILE *, int *, char *, char *);
 extern int isSectionEnd (char *, char *, int *, char *);
 extern int keyMatch (struct keymap *keyList, char *line, int exact);
@@ -367,6 +393,7 @@ extern int errnoDecode_(int);
 extern int getLogClass_ (char *, char *);
 extern int getLogMask(char **, char *);
 extern void ls_openlog(const char *, const char *, int, char *);
+extern void ls_setlogowner(uid_t, gid_t);
 extern void ls_closelog(void);
 extern int  ls_setlogmask(int maskpri);
 extern int  ls_getlogmask();
@@ -407,5 +434,48 @@ extern int getOSUid_(const char *lsfUserName, uid_t *uid);
 extern int getNonPrivilegedPorts();
 extern float convertUnitToMB(float value);
 extern float convertUnitFromMB(float valueMB);
+
+/* per-logic-block call-count / elapsed-time stats, all macro-based:
+ * init the table, time a block via TIMEVAL2, print via TIMEVAL_MSG */
+struct blockTiming {
+    char   *name;   /* block name shown in the log */
+    long    calls;  /* how many times the block ran */
+    double  ms;     /* accumulated time in milliseconds */
+};
+
+#define BLOCK_TIMING_INIT(tbl, n)                                     \
+    {                                                                 \
+        int btI_;                                                     \
+        for (btI_ = 0; btI_ < (n); btI_++) {                          \
+            (tbl)[btI_].calls = 0;                                    \
+            (tbl)[btI_].ms = 0.0;                                     \
+        }                                                             \
+    }
+
+/* run `call' and account its cost in tbl[idx] when `active' is true;
+ * TIMEVAL2 gates the actual timing on timinglevel */
+#define BLOCK_TIMING_INC(level, tbl, idx, condition, call)            \
+    {                                                                 \
+        if ((timinglevel > level) && (condition)) {                   \
+            double ms_;                                               \
+            TIMEVAL2(level, call, ms_);                               \
+            (tbl)[idx].calls++;                                       \
+            (tbl)[idx].ms += ms_;                                     \
+        } else {                                                      \
+            call;                                                     \
+        }                                                             \
+    }
+
+#define BLOCK_TIMING_LOG(level, tbl, n, msg)                              \
+    {                                                                     \
+        if (timinglevel > level) {                                        \
+            int btI_;                                                     \
+            for (btI_ = 0; btI_ < (n); btI_++) {                          \
+                if ((tbl)[btI_].calls > 0)                                \
+                    TIMEVAL_MSG(level, (tbl)[btI_].name, (tbl)[btI_].ms,  \
+                            (int)(tbl)[btI_].calls, msg);                 \
+            }                                                             \
+        }                                                                 \
+    }
 
 #endif
