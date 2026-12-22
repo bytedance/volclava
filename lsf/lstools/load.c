@@ -27,6 +27,7 @@
 #include <ctype.h>
 #include "../lsf.h"
 
+#include "../lib/lproto.h"
 #include "../intlib/intlibout.h"
 #define MAXFIELDSIZE 20
 int num_loadindex;
@@ -52,9 +53,9 @@ struct indexFmt fmt[] = {
 { "io",   "%6s", "*%4.0", "%4.0", 1.0,   4, "f",   "g"},
 { "ls",   "%4s", "*%2.0", "%3.0", 1.0,   3, "f",   "g"},
 { "it",   "%6s", "*%4.0", "%5.0", 1.0,   5, "f",   "g"},
-{ "tmp",  "%6s", "*%3.0", "%4.0", 1.0,   5, "fM",  "fG"},
-{ "swp",  "%6s", "*%3.0", "%4.0", 1.0,   5, "fM",  "fG"},
-{ "mem",  "%6s", "*%4.0", "%5.0", 1.0,   5, "fM",  "fG"},
+{ "tmp",  "%6s", "*%3.0", "%4.0", 1.0,   0, NULL,  NULL},
+{ "swp",  "%6s", "*%3.0", "%4.0", 1.0,   0, NULL,  NULL},
+{ "mem",  "%6s", "*%4.0", "%5.0", 1.0,   0, NULL,  NULL},
 { "dflt", "%7s", "*%6.1", "%6.1", 1.0,   6, "f",   "g" },
 {  NULL,  "%7s", "*%6.1", "%6.1", 1.0,   6, "f",   "g" }
  };
@@ -68,9 +69,9 @@ struct indexFmt widefmt[] = {
 { "io",   "%6s", "*%4.0", "%4.0", 1.0,   4, "f",   "g"},
 { "ls",   "%4s", "*%2.0", "%3.0", 1.0,   3, "f",   "g"},
 { "it",   "%6s", "*%4.0", "%5.0", 1.0,   5, "f",   "g"},
-{ "tmp",  "%6s", "*%3.0", "%4.0", 1.0,   5, "fM",  "fG"},
-{ "swp",  "%6s", "*%3.0", "%4.0", 1.0,   5, "fM",  "fG"},
-{ "mem",  "%6s", "*%4.0", "%5.0", 1.0,   5, "fM",  "fG"},
+{ "tmp",  "%6s", "*%3.0", "%4.0", 1.0,   0, NULL,  NULL},
+{ "swp",  "%6s", "*%3.0", "%4.0", 1.0,   0, NULL,  NULL},
+{ "mem",  "%6s", "*%4.0", "%5.0", 1.0,   0, NULL,  NULL},
 { "dflt", "%14s", "*%6.1", "%6.1", 1.0,   13, "f",   "g" },
 {  NULL,  "%14s", "*%6.1", "%6.1", 1.0,   13, "f",   "g" }
  };
@@ -79,6 +80,14 @@ struct indexFmt widefmt[] = {
 #define DEFAULT_FMT  11
 
 #define NL_SETN 27 
+
+/* mem/tmp/swp values are in MB, pick the unit that fits the column */
+static int
+isSpaceIndex(struct indexFmt *entry)
+{
+    return(!strcmp(entry->name, "mem") || !strcmp(entry->name, "tmp") ||
+           !strcmp(entry->name, "swp"));
+}
 
 
 static int
@@ -301,9 +310,19 @@ makeFields(struct hostLoad *host, char *loadval[], char **dispindex)
 	if (id == DEFAULT_FMT)
 	    newIndexLen = strlen(dispindex[j]);
 
-        if (host->li[j] >= INFINIT_LOAD) 
+        if (host->li[j] >= INFINIT_LOAD || host->li[j] < 0)
             sp = "-";
         else {
+            if (isSpaceIndex(&fmt[id])) {
+                char val[MAXFIELDSIZE];
+
+                fmtFieldValue_(host->li[j], 4, val);
+                sprintf(tmpfield, "%s%s",
+                        LS_ISBUSYON(host->status, j) ? "*" : "", val);
+                sp = tmpfield;
+                sprintf(loadval[j], fmt[id].hdr, sp);
+                continue;
+            }
             if (LS_ISBUSYON(host->status, j)) {
                 strcpy(firstFmt, fmt[id].busy);
             } else {
@@ -323,13 +342,7 @@ makeFields(struct hostLoad *host, char *loadval[], char **dispindex)
                     sprintf(fmtField, "%s%s", firstFmt, fmt[id].expFmt);
                 else
                     sprintf(fmtField, "%s%s", firstFmt, fmt[id].normFmt);
-                if ((host->li[j] > 1024) &&
-                    ((!strcmp(fmt[id].name,"mem")) ||
-                    (!strcmp(fmt[id].name,"tmp")) ||
-                    (!strcmp(fmt[id].name,"swp"))))
-                    sprintf(tmpfield,fmtField,(host->li[j]*fmt[id].scale)/1024);
-                else 
-                    sprintf(tmpfield,fmtField, (host->li[j] * fmt[id].scale));
+                sprintf(tmpfield, fmtField, host->li[j] * fmt[id].scale);
             }
             sp = stripSpaces(tmpfield);
         }
@@ -377,9 +390,19 @@ makewideFields(struct hostLoad *host, char *loadval[], char **dispindex)
 	if (id == DEFAULT_FMT)
 	    newIndexLen = strlen(dispindex[j]);
 
-        if (host->li[j] >= INFINIT_LOAD) 
+        if (host->li[j] >= INFINIT_LOAD || host->li[j] < 0)
             sp = "-";
         else {
+            if (isSpaceIndex(&widefmt[id])) {
+                char val[MAXFIELDSIZE];
+
+                fmtFieldValue_(host->li[j], 4, val);
+                sprintf(tmpfield, "%s%s",
+                        LS_ISBUSYON(host->status, j) ? "*" : "", val);
+                sp = tmpfield;
+                sprintf(loadval[j], widefmt[id].hdr, sp);
+                continue;
+            }
             if (LS_ISBUSYON(host->status, j)) {
                 strcpy(firstFmt, widefmt[id].busy);
                 sprintf(fmtField, "%s%s",firstFmt, widefmt[id].normFmt);
@@ -398,13 +421,7 @@ makewideFields(struct hostLoad *host, char *loadval[], char **dispindex)
                     sprintf(fmtField, "%s%s", firstFmt, widefmt[id].expFmt);
                 else
                     sprintf(fmtField, "%s%s", firstFmt, widefmt[id].normFmt);
-                if ((host->li[j] > 1024) &&
-                    ((!strcmp(widefmt[id].name,"mem")) ||
-                    (!strcmp(widefmt[id].name,"tmp")) ||
-                    (!strcmp(widefmt[id].name,"swp"))))
-                    sprintf(tmpfield,fmtField,(host->li[j]*widefmt[id].scale)/1024);
-                else 
-                    sprintf(tmpfield,fmtField, (host->li[j] * widefmt[id].scale));
+                sprintf(tmpfield, fmtField, host->li[j] * widefmt[id].scale);
             }
             sp = stripSpaces(tmpfield);
         }
