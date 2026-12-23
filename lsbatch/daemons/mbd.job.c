@@ -1777,7 +1777,9 @@ signalJob (struct signalReq *signalReq, struct lsfAuth *auth)
     if (signalReq->sigValue == SIGSTOP)
         signalReq->sigValue = SIG_SUSP_USER;
 
-    if (signalReq->sigValue == SIGKILL)
+    if (signalReq->sigValue == SIGKILL
+        || signalReq->sigValue == SIGTERM
+        || signalReq->sigValue == SIGINT)
         signalReq->sigValue = SIG_TERM_USER;
 
     if (signalReq->sigValue == SIGCONT)

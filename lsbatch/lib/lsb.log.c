@@ -1718,6 +1718,7 @@ readJobFinish(char *line, struct jobFinishLog *jobFinishLog, time_t eventTime)
         cc = sscanf(line, "%d%n", &(jobFinishLog->termCode), &ccount);
         if (cc != 1)
             return (LSBE_EVENT_FORMAT);
+        line += ccount + 1;
     }
 
     copyQStr(line, MAXFILENAMELEN, 0, jobFinishLog->inFileSpool);

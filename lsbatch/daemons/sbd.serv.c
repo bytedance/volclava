@@ -714,7 +714,7 @@ do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
         goto Reply;
     }
 
-    if (isSigTerm(sigValue) == TRUE) {
+    if ((isSigTerm(sigValue) == TRUE) && (jp->termCode == TERM_NULL)) {
         jp->termCode = getTermCode(sigValue, jobSig.role);
     }
 
