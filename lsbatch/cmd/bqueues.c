@@ -392,6 +392,8 @@ prtQueuesO(int numQueues, struct queueInfoEnt *queueInfo,
             fieldValue = queueFieldValue(&queueInfo[i], request->columns[j].ui_index,
                                          value, sizeof(value));
             if (jsonflag) {
+                if (!fieldValue || strcmp(fieldValue, "-") == 0)
+                    fieldValue = "";
                 if (fmt_json_value(record, request, j, fieldValue) < 0) {
                     cJSON_Delete(records);
                     exit(-1);

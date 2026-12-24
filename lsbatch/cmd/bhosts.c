@@ -445,6 +445,8 @@ prtHostsO(int numReply, struct hostInfoEnt *hInfo,
 
             fieldValue = host_getters[request->columns[j].ui_index](&hInfo[i], value, sizeof(value));
             if (jsonflag) {
+                if (!fieldValue || strcmp(fieldValue, "-") == 0)
+                    fieldValue = "";
                 if (fmt_json_value(jsonRecord, request, j, fieldValue) < 0) {
                     cJSON_Delete(records);
                     exit(-1);
