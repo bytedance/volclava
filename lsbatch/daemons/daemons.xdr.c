@@ -426,6 +426,7 @@ xdr_jobSig (XDR *xdrs, struct jobSig *jobSig, struct LSFHeader *hdr)
     static char *actCmd = NULL;
     int jobArrId, jobArrElemId;
     int newJobArrId, newJobArrElemId;
+    int tmpRole;
 
     jobArrId = jobArrElemId = newJobArrId = newJobArrElemId = 0;
 
@@ -464,9 +465,13 @@ xdr_jobSig (XDR *xdrs, struct jobSig *jobSig, struct LSFHeader *hdr)
         return (FALSE);
     }
 
-    if (!xdr_int(xdrs, &(jobSig->role))) {
-	    return (FALSE);
-	}
+    if (xdrs->x_op == XDR_ENCODE)
+        tmpRole = jobSig->role;
+    if (!xdr_int(xdrs, &tmpRole)) {
+        return (FALSE);
+    }
+    if (xdrs->x_op == XDR_DECODE)
+        jobSig->role = (role_t)tmpRole;
 
     if (xdrs->x_op == XDR_DECODE) {
 	jobId32To64(&jobSig->newJobId,newJobArrId,newJobArrElemId);
@@ -519,6 +524,7 @@ xdr_statusReq (XDR *xdrs, struct statusReq *statusReq, struct LSFHeader *hdr)
 {
     int i;
     int jobArrId, jobArrElemId;
+    int tmpTermCode;
 
     if (xdrs->x_op == XDR_FREE) {
         for(i=0; i < statusReq->numExecHosts; i++)
@@ -607,9 +613,13 @@ xdr_statusReq (XDR *xdrs, struct statusReq *statusReq, struct LSFHeader *hdr)
         return (FALSE);
     }
 
-    if (!xdr_int(xdrs, &(statusReq->termCode))) {
+    if (xdrs->x_op == XDR_ENCODE)
+        tmpTermCode = statusReq->termCode;
+    if (!xdr_int(xdrs, &tmpTermCode)) {
         return (FALSE);
     }
+    if (xdrs->x_op == XDR_DECODE)
+        statusReq->termCode = (termcode_t)tmpTermCode;
     
     return(TRUE);
 } 

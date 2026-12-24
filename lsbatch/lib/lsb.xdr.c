@@ -949,6 +949,7 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
     static __thread struct limitDetailEnt *limitDetailTb = NULL;
     static __thread int nLimitDetail = 0;
     int jobArrId, jobArrElemId;
+    int tmpTermCode;
     u_int payloadStart = xdrs->x_op == XDR_DECODE ? XDR_GETPOS(xdrs) : 0;
 
 
@@ -1183,9 +1184,13 @@ xdr_jobInfoReply (XDR *xdrs, struct jobInfoReply *jobInfoReply,
         return (FALSE);
     }
 
-    if (!xdr_int(xdrs, &jobInfoReply->termCode)) {
+    if (xdrs->x_op == XDR_ENCODE)
+        tmpTermCode = jobInfoReply->termCode;
+    if (!xdr_int(xdrs, &tmpTermCode)) {
         return FALSE;
     }
+    if (xdrs->x_op == XDR_DECODE)
+        jobInfoReply->termCode = (termcode_t)tmpTermCode;
 
     return(TRUE);
 

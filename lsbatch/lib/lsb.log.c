@@ -1173,6 +1173,7 @@ readJobStatus(char *line, struct jobStatusLog *jobStatusLog)
 {
     int cc, ccount;
     int tmpEnd;
+    int tmpTermCode;
 
     cc = sscanf(line, "%d%d%d%d%f%d%d%n",
                 &(jobStatusLog->jobId),
@@ -1218,9 +1219,10 @@ readJobStatus(char *line, struct jobStatusLog *jobStatusLog)
     }
 
     if (version >= _VOLCLAVA_VERSION2_3_) {
-        cc = sscanf(line, "%d%n", &(jobStatusLog->termCode), &ccount);
+        cc = sscanf(line, "%d%n", &tmpTermCode, &ccount);
         if (cc != 1)
             return (LSBE_EVENT_FORMAT);
+        jobStatusLog->termCode = (termcode_t)tmpTermCode;
     }
 
     return (LSBE_NO_ERROR);
@@ -1232,6 +1234,7 @@ readSbdJobStatus(char *line, struct sbdJobStatusLog *jobStatusLog)
 {
     int cc, ccount;
     int tmpActPeriod;
+    int tmpTermCode;
 
     cc = sscanf(line, "%d%d%d%d%d%d%d%d%d%d%d%d%n",
                 &(jobStatusLog->jobId),
@@ -1254,9 +1257,10 @@ readSbdJobStatus(char *line, struct sbdJobStatusLog *jobStatusLog)
     line += ccount + 1;
 
     if (version >= _VOLCLAVA_VERSION2_3_) {
-        cc = sscanf(line, "%d%n", &(jobStatusLog->termCode), &ccount);
+        cc = sscanf(line, "%d%n", &tmpTermCode, &ccount);
         if (cc != 1)
             return (LSBE_EVENT_FORMAT);
+        jobStatusLog->termCode = (termcode_t)tmpTermCode;
         line += ccount + 1;
     }
 
@@ -1531,6 +1535,7 @@ readUnfulfill (char *line, struct unfulfillLog *unfulfillLog)
     int cc;
     int ccount;
     int tmpChkPeriod;
+    int tmpRole = ROLE_NULL;
 
     cc = sscanf(line, "%d%d%d%d%d%d%d%n",
                 &(unfulfillLog->jobId), &(unfulfillLog->notSwitched),
@@ -1549,6 +1554,13 @@ readUnfulfill (char *line, struct unfulfillLog *unfulfillLog)
     if (cc != 1)
         return (LSBE_EVENT_FORMAT);
     line += ccount+1;
+
+    /* role is an optional trailing field added later; default to ROLE_NULL
+       when reading log lines written by older versions. */
+    if (sscanf(line, "%d", &tmpRole) == 1)
+        unfulfillLog->role = (role_t)tmpRole;
+    else
+        unfulfillLog->role = ROLE_NULL;
 
     return (LSBE_NO_ERROR);
 }
@@ -1578,7 +1590,7 @@ static int
 readJobFinish(char *line, struct jobFinishLog *jobFinishLog, time_t eventTime)
 {
     int  i, cc, ccount;
-    int  tmpSubmit, tmpBegin, tmpTerm, tmpStart;
+    int  tmpSubmit, tmpBegin, tmpTerm, tmpStart, tmpTermCode;
     char hName[MAXLINELEN];
 
     cc = sscanf(line, "%d%d%d%d%d%d%d%d%n",
@@ -1715,9 +1727,10 @@ readJobFinish(char *line, struct jobFinishLog *jobFinishLog, time_t eventTime)
     line += ccount + 1;
 
     if (version >= _VOLCLAVA_VERSION2_3_) {
-        cc = sscanf(line, "%d%n", &(jobFinishLog->termCode), &ccount);
+        cc = sscanf(line, "%d%n", &tmpTermCode, &ccount);
         if (cc != 1)
             return (LSBE_EVENT_FORMAT);
+        jobFinishLog->termCode = (termcode_t)tmpTermCode;
         line += ccount + 1;
     }
 
@@ -2556,13 +2569,14 @@ writeMbdDie (FILE *log_fp, struct mbdDieLog *mbdDieLog)
 static int
 writeUnfulfill (FILE *log_fp, struct unfulfillLog *unfulfillLog)
 {
-    if (fprintf(log_fp, " %d %d %d %d %d %d %d %d\n",
+    if (fprintf(log_fp, " %d %d %d %d %d %d %d %d %d\n",
                 unfulfillLog->jobId, unfulfillLog->notSwitched,
                 unfulfillLog->sig, unfulfillLog->sig1,
                 unfulfillLog->sig1Flags,
                 (int) unfulfillLog->chkPeriod,
                 unfulfillLog->notModified,
-                unfulfillLog->idx) < 0)
+                unfulfillLog->idx,
+                (int) unfulfillLog->role) < 0)
         return (LSBE_SYS_CALL);
 
     return (LSBE_NO_ERROR);
