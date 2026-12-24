@@ -128,11 +128,12 @@ status_job(mbdReqType reqType,
     if (jp->termCode == TERM_NULL) {
         int cpuLimitKilled = FALSE;
 
-        /* OS 内核 RLIMIT_CPU 强制超限时，作业可能被 SIGXCPU（软限制）或
-         * SIGKILL（硬限制）终止，shell 会将其转换为 128+signal 退出码。
-         * 仅当“确已配置 CPU 限制且 cpuTime 达到该限制”时才可判定为
-         * TERM_CPULIMIT，避免把作业自身以 128+SIGXCPU/SIGKILL 退出被误判
-         * 为被系统 CPU 限制终止。 */
+        /* When the OS kernel enforces RLIMIT_CPU, the job may be killed
+         * by SIGXCPU (soft limit) or SIGKILL (hard limit), which the shell
+         * converts into a 128+signal exit code. Report TERM_CPULIMIT only
+         * when a CPU limit is actually configured and cpuTime has reached
+         * it, so a job exiting with 128+SIGXCPU/SIGKILL on its own is not
+         * misclassified as terminated by the CPU limit. */
         {
             int cpuSig = 0;
             int sigKilled = 0;

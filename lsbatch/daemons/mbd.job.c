@@ -2041,7 +2041,8 @@ sigPFjob (struct jData *jData, int sigValue, time_t chkPeriod, int role, int log
                 jData->termCode = getTermCode(SIG_TERM_FORCE, role);
                 return (LSBE_NO_ERROR);
             }
-            /* FALLTHROUGH: 非 zombie 场景（如 PEND 作业）继续保持强制终止语义 */
+            /* FALLTHROUGH: keep force-termination semantics for non-zombie
+             * cases (e.g., PEND jobs) */
         case SIG_TERM_USER:
         case SIGTERM:
         case SIGINT:
