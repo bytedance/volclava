@@ -317,7 +317,7 @@ extern void subNewLine_(char*);
 /********************************************************************************
  * struct fdHandler
  * Description：
- *     Buffered line reader state used by ls_openbufline()/ls_getbufline()
+ *     Buffered line reader state used by ls_openbufline_()/ls_getbufline_()
  *     (see lib.words.c).  buf holds one extra byte so the last line can
  *     always be NUL-terminated.
  ********************************************************************************/
@@ -331,9 +331,9 @@ struct fdHandler {
     int     err;       /* errno of the failed read()/realloc(); 0 if none */
 };
 
-extern struct fdHandler *ls_openbufline(const char *, size_t);
-extern char *ls_getbufline(struct fdHandler *);
-extern void ls_closebufline(struct fdHandler *);
+extern struct fdHandler *ls_openbufline_(const char *, size_t);
+extern char *ls_getbufline_(struct fdHandler *);
+extern void ls_closebufline_(struct fdHandler *);
 
 extern void doSkipSection(FILE *, int *, char *, char *);
 extern int isSectionEnd (char *, char *, int *, char *);

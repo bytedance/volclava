@@ -140,3 +140,4 @@ extern int traverseSATree(struct shareAcctInfoEnt *, int, int (*)(), ...);
 /* struct fdHandler is private to lproto.h, so this cannot live in the
  * installed lsbatch.h. */
 extern struct eventRec *lsb_geteventrec_rd(struct fdHandler *, int *);
+extern struct blockTiming parseEvtRecTiming;
