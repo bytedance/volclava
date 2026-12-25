@@ -1121,13 +1121,15 @@ job_swap(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 static const char *
 job_start_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return job->startTime > 0 ? Time2String(job->startTime) : "-";
+    return job->startTime > 0
+           ? _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M, &job->startTime) : "-";
 }
 
 static const char *
 job_finish_time(struct jobInfoEnt *job, char *buf, size_t buflen, char **allocated)
 {
-    return job->endTime > 0 ? Time2String(job->endTime) : "-";
+    return job->endTime > 0
+           ? _i18n_ctime(ls_catd, CTIME_FORMAT_b_d_H_M, &job->endTime) : "-";
 }
 
 static const char *
@@ -1204,9 +1206,11 @@ displayO(struct jobInfoEnt *job, const struct fmt_request *request, cJSON *recor
             fieldValue = job_getters[index](job, value, sizeof(value), &allocated);
         if (!fieldValue)
             goto noMemory;
-        if (record)
+        if (record) {
+            if (strcmp(fieldValue, "-") == 0)
+                fieldValue = "";
             result = fmt_json_value(record, request, i, fieldValue);
-        else
+        } else
             fmt_output_print_value(stdout, request, i, fieldValue);
         free(allocated);
         if (result < 0)

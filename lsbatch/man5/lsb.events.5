@@ -1069,6 +1069,15 @@ idx (%d)
 Job array index
 
 
+.TP 
+role (%d)
+
+.IP
+Role of the user who sent the signal (0 for ROLE_NULL). Optional trailing
+field: log lines written by older versions do not have it and are read with
+role = ROLE_NULL (0).
+
+
 .SH LOAD_INDEX 
 .BR
 .PP
