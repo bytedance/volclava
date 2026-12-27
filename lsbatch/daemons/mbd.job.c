@@ -1358,6 +1358,11 @@ reorderSJL (void)
         next = jp->back;
         reorderSJL1 (jp);
     }
+
+    /* reorderSJL bypasses list observers and breaks priority order. In the
+     * normal fork path this only runs in a child copy; it matters for the
+     * MBD_DONT_FORK in-process path, where SJL anchors must be disabled. */
+    invalidateJobListAnchors(SJL);
 }
 
 static void
@@ -4976,6 +4981,517 @@ initJobIdHT(void)
     h_initTab_ (&jobIdHT, 50);
 }
 
+/* ordered anchor lists for SJL, MJL and PJL */
+static LIST_T *anchorList[PJL + 1];
+static LIST_OBSERVER_T *anchorObserver[PJL + 1];
+static int anchorDisabled[PJL + 1];
+
+/********************************************************************************
+ * anchorListCreate
+ * Description:
+ *     Create the anchor list of one job list if it does not exist yet.
+ *     listCreate() only fails on memory allocation failure, which is fatal
+ *     for mbatchd, so this function never returns NULL.
+ *
+ * Input:
+ *     listno [in]: job list index
+ *
+ * Return:
+ *     LIST_T *: anchor list
+ ********************************************************************************/
+static LIST_T *
+anchorListCreate(int listno)
+{
+    if (anchorList[listno] == NULL) {
+        anchorList[listno] = listCreate("job anchor list");
+        if (anchorList[listno] == NULL) {
+            ls_syslog(LOG_ERR, "%s: listCreate() failed %s",
+                      __func__, listStrError(listerrno));
+            mbdDie(MASTER_MEM);
+        }
+    }
+
+    return anchorList[listno];
+}
+
+/********************************************************************************
+ * jobListName
+ * Description:
+ *     Return a readable name for a job list index.
+ *
+ * Input:
+ *     listno [in]: job list index
+ *
+ * Return:
+ *     const char *: list name
+ ********************************************************************************/
+static const char *
+jobListName(int listno)
+{
+    switch (listno) {
+    case SJL:
+        return "SJL";
+    case MJL:
+        return "MJL";
+    case PJL:
+        return "PJL";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+/********************************************************************************
+ * jobListAppendName
+ * Description:
+ *     Append a comma-separated name to a bounded buffer.
+ *
+ * Input:
+ *     buf  [in]: destination buffer
+ *     size [in]: destination buffer size
+ *     name [in]: name to append
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+static void
+jobListAppendName(char *buf, int size, const char *name)
+{
+    int len;
+
+    if (buf == NULL || size <= 0 || name == NULL)
+        return;
+
+    len = strlen(buf);
+    if (len >= size - 1)
+        return;
+
+    snprintf(buf + len, size - len, "%s%s", len ? "," : "", name);
+    buf[size - 1] = '\0';
+}
+
+/********************************************************************************
+ * dumpJobListAnchors
+ * Description:
+ *     Dump the ordered anchor list of SJL, MJL and PJL and the queue(s)
+ *     associated with each anchor. The output contains priority, posId and
+ *     first-job keys so the anchor ordering can be checked directly from the
+ *     log.
+ *
+ * Input:
+ *     caller [in]: caller name for log context
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+void
+dumpJobListAnchors(const char *caller)
+{
+    int listno;
+    LIST_T *list;
+    LIST_ENTRY_T *ent;
+    struct jDataAnchor *a;
+    struct qData *qp;
+    char qbuf[512];
+    int idx;
+    int logmask = ls_getlogmask();
+
+    if (!(logclass & LC_TRACE) || !(logmask & LOG_MASK(LOG_DEBUG2)))
+        return;
+
+    for (listno = SJL; listno <= PJL; listno++) {
+        idx = 0;
+        list = anchorList[listno];
+        if (list == NULL || LIST_IS_EMPTY(list))
+            continue;
+
+        ls_syslog(LOG_DEBUG2, "%s: ---------- list=%s anchor-list begin numAnchors=%d ----------",
+                  caller ? caller : "-", jobListName(listno), list->numEnts);
+
+        for (ent = list->forw; ent != (LIST_ENTRY_T *)list; ent = ent->forw) {
+            a = (struct jDataAnchor *)ent;
+            qbuf[0] = '\0';
+            if (qDataList != NULL) {
+                for (qp = qDataList->forw; qp != qDataList; qp = qp->forw) {
+                    if (qp->anchor[listno] == a)
+                        jobListAppendName(qbuf, sizeof(qbuf), qp->queue);
+                }
+            }
+
+            ls_syslog(LOG_DEBUG2,
+                      "%s: list=%s anchor[%d] prio=%d posId=%d isFS=%d "
+                      "firstJobId=%s queues=[%s]",
+                      caller ? caller : "-", jobListName(listno), idx++,
+                      a->priority, a->posId, a->isFS,
+                      a->first ? lsb_jobid2str(a->first->jobId) : "-",
+                      qbuf[0] ? qbuf : "-");
+        }
+
+        ls_syslog(LOG_DEBUG2, "%s: ---------- list=%s anchor-list end count=%d ----------",
+                  caller ? caller : "-", jobListName(listno), idx);
+    }
+}
+
+/********************************************************************************
+ * dumpJobListJobs
+ * Description:
+ *     Dump one job list in forw order together with queue and ordering keys,
+ *     so the job list order relative to queue priority and schedule keys can
+ *     be inspected directly.
+ *
+ * Input:
+ *     listno [in]: job list index (SJL/MJL/PJL)
+ *     caller [in]: caller name for log context
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+void
+dumpJobListJobs(int listno, const char *caller)
+{
+    struct jData *head;
+    struct jData *jp;
+    struct qData *qp;
+    int idx = 0;
+    int logmask = ls_getlogmask();
+
+    if (!(logclass & LC_TRACE) || !(logmask & LOG_MASK(LOG_DEBUG3)))
+        return;
+    if (listno < SJL || listno > PJL)
+        return;
+
+    head = (struct jData *)jDataList[listno];
+    if (head == NULL)
+        return;
+
+    ls_syslog(LOG_DEBUG3, "%s: ---------- list=%s job-list begin numEnts=%d ----------",
+              caller ? caller : "-", jobListName(listno),
+              ((LIST_T *)jDataList[listno])->numEnts);
+
+    for (jp = head->forw; jp != head && jp != NULL; jp = jp->forw) {
+        qp = jp->qPtr;
+        ls_syslog(LOG_DEBUG3,
+                  "%s: list=%s job[%d] id=%s queue=%s qPrio=%d posId=%d isFS=%d "
+                  "jobPriority=%d submit=%ld requeue=%ld start=%ld "
+                  "jStatus=0x%x",
+                  caller ? caller : "-", jobListName(listno), idx++,
+                  lsb_jobid2str(jp->jobId),
+                  qp ? qp->queue : "-",
+                  qp ? qp->priority : -1,
+                  qp ? qp->posId : -1,
+                  qp ? ((qp->qAttrib & Q_ATTRIB_FS) != 0) : 0,
+                  jp->jobPriority,
+                  (long)(jp->shared
+                         ? jp->shared->jobBill.submitTime : 0),
+                  (long)jp->requeueTime,
+                  (long)jp->startTime,
+                  jp->jStatus);
+    }
+
+    ls_syslog(LOG_DEBUG3, "%s: ---------- list=%s job-list end count=%d ----------",
+              caller ? caller : "-", jobListName(listno), idx);
+}
+
+/********************************************************************************
+ * anchorBefore
+ * Description:
+ *     Return TRUE if anchor a must appear before anchor b in the job list
+ *     order. Anchors are ordered by queue priority ascending; for MJL/PJL,
+ *     fairshare queue segments with the same priority are ordered by posId
+ *     descending.
+ *
+ * Input:
+ *     a [in]: anchor to place
+ *     b [in]: existing anchor
+ *
+ * Return:
+ *     bool_t: TRUE if a is before b
+ ********************************************************************************/
+static bool_t
+anchorBefore(struct jDataAnchor *a, struct jDataAnchor *b)
+{
+    if (a->priority != b->priority)
+        return a->priority < b->priority;
+    if (a->listno == SJL)
+        return FALSE;
+    if (a->posId != b->posId)
+        return a->posId > b->posId;
+    return FALSE;
+}
+
+/********************************************************************************
+ * getQueueAnchor
+ * Description:
+ *     Return the anchor of queue q in job list listno, creating and inserting
+ *     it into the ordered anchor list if it does not exist yet. Non-fairshare
+ *     queues with the same priority share one anchor in MJL/PJL; all queues
+ *     with the same priority share one anchor in SJL; fairshare queues in
+ *     MJL/PJL each have their own anchor.
+ *
+ * Input:
+ *     q      [in]: queue
+ *     listno [in]: job list index (SJL/MJL/PJL)
+ *
+ * Return:
+ *     struct jDataAnchor *: queue's anchor
+ ********************************************************************************/
+static struct jDataAnchor *
+getQueueAnchor(struct qData *q, int listno)
+{
+    LIST_T *list;
+    LIST_ENTRY_T *ent;
+    struct jDataAnchor *a;
+    struct jDataAnchor key;
+    int isFS = (q->qAttrib & Q_ATTRIB_FS) != 0;
+
+    if (q->anchor[listno] != NULL)
+        return q->anchor[listno];
+
+    list = anchorListCreate(listno);
+
+    key.listno = listno;
+    key.priority = q->priority;
+    key.posId = q->posId;
+    key.isFS = isFS;
+
+    for (ent = list->forw; ent != (LIST_ENTRY_T *)list; ent = ent->forw) {
+        a = (struct jDataAnchor *)ent;
+        if (a->priority == q->priority) {
+            if (listno == SJL ||
+                (isFS ? (a->isFS && a->posId == q->posId) : !a->isFS)) {
+                q->anchor[listno] = a;
+                return a;
+            }
+        }
+        if (anchorBefore(&key, a))
+            break;
+    }
+
+    a = (struct jDataAnchor *) my_calloc(1, sizeof(struct jDataAnchor),
+                                         __func__);
+    a->listno = listno;
+    a->priority = q->priority;
+    a->posId = q->posId;
+    a->isFS = isFS;
+    a->first = NULL;
+    listInsertEntryBefore(list, ent, (LIST_ENTRY_T *)a);
+    q->anchor[listno] = a;
+    return a;
+}
+
+/********************************************************************************
+ * jobListAnchorStart
+ * Description:
+ *     Return the first job of the anchor segment if it is non-empty,
+ *     otherwise return the first job of the next non-empty anchor in list
+ *     order, or the list header to append at the tail.
+ *
+ * Input:
+ *     job    [in]: job being inserted
+ *     listno [in]: job list index
+ *
+ * Return:
+ *     struct jData *: scan start position
+ ********************************************************************************/
+static struct jData *
+jobListAnchorStart(struct jData *job, int listno)
+{
+    LIST_T *list;
+    LIST_ENTRY_T *ent;
+    struct jDataAnchor *a;
+
+    if (anchorDisabled[listno])
+        return (struct jData *)jDataList[listno]->forw;
+
+    a = job->qPtr->anchor[listno];
+    if (a == NULL)
+        a = getQueueAnchor(job->qPtr, listno);
+
+    if (a->first != NULL)
+        return a->first;
+
+    list = anchorList[listno];
+    for (ent = ((LIST_ENTRY_T *)a)->forw;
+         ent != (LIST_ENTRY_T *)list; ent = ent->forw) {
+        a = (struct jDataAnchor *)ent;
+        if (a->first != NULL)
+            return a->first;
+    }
+    return (struct jData *)jDataList[listno];
+}
+
+/********************************************************************************
+ * jobListAnchorEnter
+ * Description:
+ *     list observer callback for job insertions: update the anchor's first
+ *     pointer when the inserted job becomes the first job of its segment.
+ *
+ * Input:
+ *     list  [in]: job list
+ *     extra [in]: listno encoded as pointer
+ *     event [in]: list enter event
+ *
+ * Return:
+ *     int: 0
+ ********************************************************************************/
+static int
+jobListAnchorEnter(LIST_T *list, void *extra, LIST_EVENT_T *event)
+{
+    int listno = (int)(long)extra;
+    struct jData *job = (struct jData *)event->entry;
+    struct jData *head = (struct jData *)list;
+    struct jData *prev;
+    struct jDataAnchor *a;
+    struct jDataAnchor *prevA;
+
+    if (job == NULL || job->qPtr == NULL || anchorDisabled[listno])
+        return 0;
+
+    a = getQueueAnchor(job->qPtr, listno);
+
+    if (a->first == NULL) {
+        a->first = job;
+        return 0;
+    }
+
+    prev = (struct jData *)job->back;
+    if (prev == head) {
+        a->first = job;
+        return 0;
+    }
+
+    prevA = getQueueAnchor(prev->qPtr, listno);
+    if (prevA != a)
+        a->first = job;
+    return 0;
+}
+
+/********************************************************************************
+ * jobListAnchorLeave
+ * Description:
+ *     list observer callback for job removals: move the anchor's first
+ *     pointer to the next job in the same segment, or clear it when the
+ *     segment becomes empty.
+ *
+ * Input:
+ *     list  [in]: job list
+ *     extra [in]: listno encoded as pointer
+ *     event [in]: list leave event
+ *
+ * Return:
+ *     int: 0
+ ********************************************************************************/
+static int
+jobListAnchorLeave(LIST_T *list, void *extra, LIST_EVENT_T *event)
+{
+    int listno = (int)(long)extra;
+    struct jData *job = (struct jData *)event->entry;
+    struct jData *head = (struct jData *)list;
+    struct jData *next;
+    struct jDataAnchor *a;
+
+    if (job == NULL || job->qPtr == NULL || anchorDisabled[listno])
+        return 0;
+
+    a = getQueueAnchor(job->qPtr, listno);
+    if (a->first != job)
+        return 0;
+
+    next = (struct jData *)job->forw;
+    if (next == head || next == NULL) {
+        a->first = NULL;
+        return 0;
+    }
+
+    if (getQueueAnchor(next->qPtr, listno) == a)
+        a->first = next;
+    else
+        a->first = NULL;
+    return 0;
+}
+
+/********************************************************************************
+ * initJobListAnchors
+ * Description:
+ *     Build the ordered queue anchors for SJL/MJL/PJL from current queue
+ *     configuration and attach the list observers that keep anchor first
+ *     pointers updated. Called from minit() before init_log() restores jobs,
+ *     so no job list entries exist yet; the observers fill in first pointers
+ *     as jobs are replayed.
+ *
+ * Input:
+ *     None
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+void
+initJobListAnchors(void)
+{
+    int list;
+    struct qData *qp;
+
+    for (list = SJL; list <= PJL; list++) {
+        anchorDisabled[list] = 0;
+        if (anchorList[list] != NULL) {
+            listDestroy(anchorList[list], NULL);
+            anchorList[list] = NULL;
+        }
+        anchorListCreate(list);
+    }
+
+    if (qDataList != NULL) {
+        for (qp = qDataList->forw; qp != qDataList; qp = qp->forw) {
+            for (list = SJL; list <= PJL; list++) {
+                qp->anchor[list] = NULL;
+                getQueueAnchor(qp, list);
+            }
+        }
+    }
+
+    for (list = SJL; list <= PJL; list++) {
+        if (anchorObserver[list] != NULL)
+            continue;
+        anchorObserver[list] = listObserverCreate(
+            "jobListAnchor",
+            (void *)(long)list,
+            NULL,
+            LIST_EVENT_ENTER, jobListAnchorEnter,
+            LIST_EVENT_LEAVE, jobListAnchorLeave,
+            LIST_EVENT_NULL);
+        if (anchorObserver[list] == NULL) {
+            ls_syslog(LOG_ERR, "%s: failed to create observer for %s: %s",
+                      __func__, jobListName(list), listStrError(listerrno));
+            mbdDie(MASTER_MEM);
+        }
+        if (listObserverAttach(anchorObserver[list],
+                               (LIST_T *)jDataList[list]) < 0) {
+            ls_syslog(LOG_ERR, "%s: failed to attach observer to %s",
+                      __func__, jobListName(list));
+            mbdDie(MASTER_FATAL);
+        }
+    }
+}
+
+/********************************************************************************
+ * invalidateJobListAnchors
+ * Description:
+ *     Disable anchor lookup for a job list whose order may have been changed
+ *     outside the normal queue-priority insertion path. The next insertion
+ *     falls back to scanning from the list head.
+ *
+ * Input:
+ *     listno [in]: job list index
+ *
+ * Return:
+ *     None
+ ********************************************************************************/
+void
+invalidateJobListAnchors(int listno)
+{
+    if (listno >= SJL && listno <= PJL)
+        anchorDisabled[listno] = 1;
+}
+
 void
 removeJob(LS_LONG_INT jobId)
 {   struct jData *zp, *jp;
@@ -5028,8 +5544,6 @@ inPendJobList (struct jData *job, int listno, time_t requeueTime)
     struct jData      *jp;
     time_t compareTime;
 
-    struct jData *lastJob = NULL;
-
     if (requeueTime && (listno == PJL) &&
         (requeueToBottom || (job->pendEvent.sigDel & DEL_ACTION_REQUEUE))) {
 
@@ -5047,110 +5561,37 @@ inPendJobList (struct jData *job, int listno, time_t requeueTime)
     }
 
 
-    for (jp = jDataList[listno]->forw;
-         jp != jDataList[listno]; jp = jp->forw)
-    {
-        if (job->qPtr->priority < jp->qPtr->priority) {
+    for (jp = jobListAnchorStart(job, listno);
+         jp != jDataList[listno]; jp = jp->forw) {
+
+        if (!jobsOnSameSegment(job, jp, jDataList[listno]))
             break;
-        } else if (job->qPtr->priority == jp->qPtr->priority) {
 
-            if (!jobsOnSameSegment(job, jp, jDataList[listno])) {
+        if (job->qPtr->qAttrib & Q_ATTRIB_ENQUE_INTERACTIVE_AHEAD) {
 
-                if (job->qPtr->qAttrib & Q_ATTRIB_FS || jp->qPtr->qAttrib & Q_ATTRIB_FS) {
-                    /*When a FS queue has the same priority with others, who is in the front of lsb.queue, 
-                     *whose jobs are in the front of jobList.
-                     */
-                    if (job->qPtr->posId > jp->qPtr->posId) {
-                        break;
-                    } else {
-                        continue;
-                    }
-                } else {
-                    if ((job->shared->jobBill.submitTime
-                        > jp->shared->jobBill.submitTime)
-                        && lastJob == NULL) {
-                        lastJob = jp;
-                    } else if ((job->shared->jobBill.submitTime
-                                == jp->shared->jobBill.submitTime)
-                                && lastJob == NULL) {
-                        if (job->jobId == -1 || jp->jobId == -1) {
-                            lastJob = jp;
-                        } else if (job->jobId > jp->jobId) {
-                            lastJob = jp;
-                        }
-                    }
-                }
-
-                if ((jp->forw != jDataList[listno])
-                    && jobsOnSameSegment(jp->forw, job, jDataList[listno])) {
-
-                    lastJob = NULL;
-                }
+            if ((job->shared->jobBill.options & SUB_INTERACTIVE)
+                && !(jp->shared->jobBill.options & SUB_INTERACTIVE))
                 continue;
-            }
-
-
-            if (job->qPtr->qAttrib & Q_ATTRIB_ENQUE_INTERACTIVE_AHEAD) {
-
-                if ( (job->shared->jobBill.options & SUB_INTERACTIVE)
-                     &&
-                     !(jp->shared->jobBill.options & SUB_INTERACTIVE))
-                    continue;
-            }
-
-
-            if ( job->jobPriority < jp->jobPriority ) {
-                break;
-            }
-
-            if ( job->jobPriority == jp->jobPriority) {
-                if (compareTime > jp->shared->jobBill.submitTime) {
-
-                    break;
-                } else if (compareTime == jp->shared->jobBill.submitTime) {
-
-                    if (arraySchedOrder && LSB_ARRAY_IDX(job->jobId))
-                        break;
-
-                    if (job->jobId == -1 || jp->jobId == -1) {
-
-                        break;
-                    } else if (job->jobId > jp->jobId)
-                        break;
-                }
-            }
-            if ((jp->forw != jDataList[listno])
-                && jobsOnSameSegment(job, jp, jDataList[listno])
-                && !jobsOnSameSegment(job, jp->forw, jDataList[listno])) {
-
-
-                jp = jp->forw;
-                break;
-            }
         }
-    }
 
+        if (job->jobPriority < jp->jobPriority)
+            break;
 
-    if (lastJob != NULL) {
-        struct jData *nextLastJob;
+        if (job->jobPriority == jp->jobPriority) {
+            if (compareTime > jp->shared->jobBill.submitTime) {
+                break;
+            } else if (compareTime == jp->shared->jobBill.submitTime) {
+                if (arraySchedOrder && LSB_ARRAY_IDX(job->jobId))
+                    break;
 
-        if (!jobsOnSameSegment(job, lastJob, jDataList[listno])) {
-
-
-            for (nextLastJob = lastJob->back;
-                 nextLastJob != jDataList[listno];
-                 lastJob = nextLastJob, nextLastJob = nextLastJob->back) {
-
-                if (!jobsOnSameSegment(lastJob, nextLastJob, jDataList[listno])){
-
+                if (job->jobId == -1 || jp->jobId == -1) {
+                    break;
+                } else if (job->jobId > jp->jobId) {
                     break;
                 }
             }
         }
-
-        jp = lastJob;
     }
-
 
     listInsertEntryBefore((LIST_T *)jDataList[listno],
                           (LIST_ENTRY_T *)jp,
@@ -5189,7 +5630,7 @@ inStartJobList (struct jData *job)
     struct jData *jp;
 
 
-    for (jp = jDataList[SJL]->forw;
+    for (jp = jobListAnchorStart(job, SJL);
          jp != jDataList[SJL]; jp = jp->forw)
     {
         if (job->qPtr->priority < jp->qPtr->priority)

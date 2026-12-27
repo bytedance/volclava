@@ -620,6 +620,11 @@ init_log(void)
 
     mSchedStage = 0;
 
+    dumpJobListAnchors("init_log");
+    dumpJobListJobs(SJL, "init_log");
+    dumpJobListJobs(MJL, "init_log");
+    dumpJobListJobs(PJL, "init_log");
+
     checkAcctLog();
 
     return ConfigError;

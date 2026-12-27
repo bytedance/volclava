@@ -623,6 +623,23 @@ struct qData {
     int     numIdleJobs;
     char   *actionComment;
     int    *rlBitmap;
+    struct jDataAnchor *anchor[PJL + 1]; /* job-list anchors: SJL / MJL / PJL */
+};
+
+/* Anchor entry in the ordered queue anchor list of one job list.
+ * The anchor list order follows the queue-priority order of its job list.
+ * For MJL/PJL, non-fairshare queues with the same priority share one anchor,
+ * while each fairshare queue has its own anchor. For SJL, all queues with
+ * the same priority share one anchor.
+ */
+struct jDataAnchor {
+    struct jDataAnchor *forw;
+    struct jDataAnchor *back;
+    int                listno;
+    int                priority;
+    int                posId;
+    int                isFS;
+    struct jData      *first;
 };
 
 
@@ -1184,6 +1201,10 @@ extern void                 initJobIdHT(void);
 extern struct jData *       getJobData(LS_LONG_INT jobId);
 extern void                 inPendJobList(struct jData *, int list, time_t);
 extern void                 inStartJobList (struct jData *);
+extern void                 initJobListAnchors(void);
+extern void                 invalidateJobListAnchors(int listno);
+extern void                 dumpJobListAnchors(const char *caller);
+extern void                 dumpJobListJobs(int listno, const char *caller);
 extern void                 inFinishJobList(struct jData *);
 extern void                 jobInQueueEnd (struct jData *, struct qData *);
 extern struct jData *       initJData (struct jShared *);
