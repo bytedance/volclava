@@ -302,6 +302,7 @@ minit(int mbdInitFlags)
     copyUserGroups();
     updUserList(mbdInitFlags);
     updQueueList();
+    initJobListAnchors();
     TIMEIT(0, readRsrcLimitConf(mbdInitFlags), "minit_readRsrcLimitConf"); /*need after host/queue/usergroup configuration done*/
 
     if (chanInit_() < 0) {
@@ -1537,6 +1538,7 @@ initQData (void)
     for (i = 0; i <= PJL; i++) {
         qPtr->firstJob[i] = NULL;
         qPtr->lastJob[i] = NULL;
+        qPtr->anchor[i] = NULL;
     }
     qPtr->chkpntPeriod = -1;
     qPtr->chkpntDir    = NULL;
